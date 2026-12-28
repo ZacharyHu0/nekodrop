@@ -6,12 +6,14 @@
 #include <eaphostpeerconfigapis.h>
 #include <EapHostPeerTypes.h>
 #include <eappapis.h>
-#include <wrl/client.h>
+#include <memory>
 #include <cstring>
 
 namespace sta_eap {
 namespace {
-using Microsoft::WRL::ComPtr;
+struct Release {
+  void operator()(IUnknown *p) const { p->Release(); }
+};
 struct Com {
   HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   ~Com() { if (SUCCEEDED(hr)) CoUninitialize(); }
@@ -26,10 +28,11 @@ bool config_blob(const std::string &xml, DWORD flags, EAP_METHOD_TYPE &type, Blo
       xml.find("<!") != std::string::npos || xml.find(char(0)) != std::string::npos) return false;
   Com com;
   if (FAILED(com.hr) && com.hr != RPC_E_CHANGED_MODE) return false;
-  ComPtr<IXMLDOMDocument2> doc;
+  IXMLDOMDocument2 *raw_doc = nullptr;
   if (FAILED(CoCreateInstance(__uuidof(DOMDocument60), nullptr, CLSCTX_INPROC_SERVER,
-                              IID_PPV_ARGS(doc.GetAddressOf()))) ||
-      FAILED(doc->put_async(VARIANT_FALSE)) || FAILED(doc->put_resolveExternals(VARIANT_FALSE)) ||
+                              IID_PPV_ARGS(&raw_doc)))) return false;
+  std::unique_ptr<IXMLDOMDocument2, Release> doc(raw_doc);
+  if (FAILED(doc->put_async(VARIANT_FALSE)) || FAILED(doc->put_resolveExternals(VARIANT_FALSE)) ||
       FAILED(doc->put_validateOnParse(VARIANT_FALSE))) return false;
   const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, xml.data(), static_cast<int>(xml.size()), nullptr, 0);
   if (!n) return false;
@@ -39,10 +42,11 @@ bool config_blob(const std::string &xml, DWORD flags, EAP_METHOD_TYPE &type, Blo
   if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, xml.data(), static_cast<int>(xml.size()), input, n) == n)
     doc->loadXML(input, &ok);
   SysFreeString(input);
-  ComPtr<IXMLDOMElement> root;
-  if (!ok || FAILED(doc->get_documentElement(root.GetAddressOf())) || !root) return false;
+  IXMLDOMElement *raw_root = nullptr;
+  if (!ok || FAILED(doc->get_documentElement(&raw_root)) || !raw_root) return false;
+  std::unique_ptr<IXMLDOMElement, Release> root(raw_root);
   EAP_ERROR *error = nullptr;
-  const DWORD status = EapHostPeerConfigXml2Blob(flags, root.Get(), &blob.size, &blob.bytes, &type, &error);
+  const DWORD status = EapHostPeerConfigXml2Blob(flags, root.get(), &blob.size, &blob.bytes, &type, &error);
   if (error) EapHostPeerFreeErrorMemory(error);
   return !status && blob.bytes && blob.size && type.eapType.dwVendorId == 0 &&
          (type.eapType.type == 13 || type.eapType.type == 25 || type.eapType.type == 21);

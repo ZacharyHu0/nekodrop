@@ -351,6 +351,7 @@ std::string WifiStation::choose_akm() {
     }
   }
   _sae_h2e = false;
+  if (_beacon_seen && _bad_rsnxe) return "invalid RSN extension";
   if (_cfg.require_sae && (!_beacon_seen || !_ap_rsn || !has(8)))
     return "the selected WPA3 network has not advertised SAE";
   if (_cfg.require_owe && (!_beacon_seen || !_ap_rsn || !has(18)))
@@ -396,6 +397,7 @@ std::string WifiStation::choose_akm() {
     return "the network's key management is not supported";
   }
   if (_pmf && !_ap_bip_cmac) return "the network protects management frames with a cipher other than BIP-CMAC-128";
+  _join_rsnxe = _beacon_seen ? _ap_rsnxe : std::vector<uint8_t>{};
   _rsn_ie = rsn_ie();
   return "";
 }
@@ -475,11 +477,16 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
   _ap_akms = 0;
   _ap_rsn_caps = 0;
   _ap_rsn_raw.clear();
+  _ap_rsnxe.clear();
+  _bad_rsnxe = false;
   _ap_width = 20;
   _ap_rates.clear();
   for (size_t i = 36; i + 2 <= len;) {
     const uint8_t id = f[i], n = f[i + 1];
-    if (i + 2 + n > len) break;
+    if (i + 2 + n > len) {
+      if (id == 244) _bad_rsnxe = true;
+      break;
+    }
     const uint8_t *v = f + i + 2;
     i += 2 + n; // A malformed payload invalidates only this IE.
     if (id == 1 || id == 50) _ap_rates.insert(_ap_rates.end(), v, v + n);
@@ -487,7 +494,12 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
       _dtim_count = v[0];
       _dtim = v[1] ? v[1] : 1;
     }
-    else if (id == 244 && n >= 1 && (v[0] & 0x0f) + 1 == n) {
+    else if (id == 244) {
+      if (!n || (v[0] & 0x0f) + 1 != n || !_ap_rsnxe.empty()) {
+        _bad_rsnxe = true;
+        continue;
+      }
+      _ap_rsnxe.assign(v, v + n);
       _ap_h2e = (v[0] & 0x20) != 0;
     }
     else if (id == 48 && n >= 18) {
@@ -1560,6 +1572,22 @@ bool WifiStation::derive_ptk(const uint8_t anonce[32], uint8_t out[64]) {
 /* EAPOL-Key layout (12.7.2): version, type 3, length; descriptor 2; key info
  * at 5; key length 7; replay 9; nonce 17; IV 49; RSC 65; reserved 73; MIC 81;
  * data length 97; data 99. */
+bool WifiStation::matches_rsnxe(const std::vector<uint8_t> &data) const {
+  bool seen = false;
+  for (size_t i = 0; i + 2 <= data.size();) {
+    const uint8_t id = data[i], n = data[i + 1];
+    if (id == 0xdd && n == 0) break;
+    if (i + 2 + n > data.size()) return false;
+    if (id == 244) {
+      if (seen || !n || n != _join_rsnxe.size() ||
+          std::memcmp(&data[i + 2], _join_rsnxe.data(), n) != 0) return false;
+      seen = true;
+    }
+    i += 2 + n;
+  }
+  return seen == !_join_rsnxe.empty();
+}
+
 bool WifiStation::take_gtk(const std::vector<uint8_t> &plain) {
   for (size_t i = 0; i + 2 <= plain.size();) {
     const uint8_t id = plain[i], n = plain[i + 1];
@@ -1757,10 +1785,15 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
       return fail("4-way handshake failed: check the Wi-Fi password");
     }
     std::memcpy(_replay, replay, 8);
+    if ((_akm == Akm::Sae || enterprise() || _akm == Akm::Owe) &&
+        (!(info & kKeyEncryptedData) || data_len < 24))
+      return fail("message 3/4 lacks protected key data");
     if ((info & kKeyEncryptedData) && data_len >= 24) {
       std::vector<uint8_t> plain;
       if (!crypto::aes_unwrap(kck() + 16, 16, key_data, data_len, plain))
         return fail("could not unwrap the group key");
+      if (_akm == Akm::Sae && !matches_rsnxe(plain))
+        return fail("SAE: RSN extension changed between discovery and handshake");
       if (!take_gtk(plain)) return fail("message 3/4 carries no usable group key");
       take_igtk(plain);
       if (_pmf && !_igtk_valid) _log("station: message 3/4 carries no integrity group key");
