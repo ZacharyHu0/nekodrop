@@ -23,7 +23,9 @@ fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str, remembered: bool) 
     // only when the user also selected AutoAcceptMode == "everyone".
     let public_xiaomi = protocol == "xiaomi-lyra" && msg["public"] == true;
     let waits = msg["waits"] != false;
-    if protocol == "localsend" || public_xiaomi {
+    // Huawei offers have no authenticated contact identity. Only the
+    // explicit Everyone policy permits unattended acceptance.
+    if matches!(protocol, "localsend" | "huawei") || public_xiaomi {
         mode == "everyone"
     } else {
         (protocol == "airdrop" || trusted)
