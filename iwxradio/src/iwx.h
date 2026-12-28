@@ -230,6 +230,7 @@ public:
     _sta.ap_he = p.ap_he;
   }
   bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]);
+  bool sta_tkip() const;
   bool sta_gcmp() const { return true; }
   bool sta_set_rsn_key(bool group, unsigned key_index, const uint8_t *key, sta_rsn::Pairwise suite);
   /* 802.11w: management frame protection for the AP station, and the AP's

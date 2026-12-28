@@ -89,7 +89,7 @@ void Key::clear() {
 
 bool Key::set(const uint8_t *tk, sta_rsn::Pairwise suite) {
   clear();
-  if (!tk || !sta_rsn::tk_len(suite)) return false;
+  if (!tk || !sta_rsn::tk_len(suite) || suite == sta_rsn::Pairwise::Tkip) return false;
   const auto mode = suite == sta_rsn::Pairwise::Ccmp128 ? BCRYPT_CHAIN_MODE_CCM : BCRYPT_CHAIN_MODE_GCM;
   BCRYPT_ALG_HANDLE alg = nullptr;
   if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, nullptr, 0) < 0) return false;

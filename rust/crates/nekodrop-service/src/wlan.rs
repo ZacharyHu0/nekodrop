@@ -17,10 +17,54 @@ pub struct WlanNetwork {
     pub windows_gcmp256: bool,
     pub eap_machine: Option<String>,
     pub wep: Option<StaticWep>,
+    pub windows_wpa: Option<WindowsWpa>,
     pub passphrase: Option<String>,
     pub psk_hex: Option<String>,
     pub open: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WindowsWpa {
+    WpaTkip,
+    WpaCcmp,
+    RsnTkip,
+    RsnCcmp,
+}
+
+impl WindowsWpa {
+    fn current(auth: u32, cipher: u32) -> Option<Self> {
+        match (auth, cipher) {
+            (4, 2) => Some(Self::WpaTkip),
+            (4, 4) => Some(Self::WpaCcmp),
+            (7, 2) => Some(Self::RsnTkip),
+            (7, 4) => Some(Self::RsnCcmp),
+            _ => None,
+        }
+    }
+
+    fn policy(self) -> &'static str {
+        match self {
+            Self::WpaTkip => "wpa-tkip",
+            Self::WpaCcmp => "wpa-ccmp",
+            Self::RsnTkip => "rsn-tkip",
+            Self::RsnCcmp => "rsn-ccmp",
+        }
+    }
+
+    fn matches(self, xml: &str, ssid: &str) -> bool {
+        let (auth, cipher) = match self {
+            Self::WpaTkip => ("WPAPSK", "TKIP"),
+            Self::WpaCcmp => ("WPAPSK", "AES"),
+            Self::RsnTkip => ("WPA2PSK", "TKIP"),
+            Self::RsnCcmp => ("WPA2PSK", "AES"),
+        };
+        let Some(auth_enc) = element(xml, "authEncryption") else { return false };
+        element(xml, "SSID").and_then(|s| value(s, "name")).as_deref() == Some(ssid)
+            && value(auth_enc, "authentication").as_deref() == Some(auth)
+            && value(auth_enc, "encryption").as_deref() == Some(cipher)
+            && !value(auth_enc, "useOneX").is_some_and(|x| x != "false")
+    }
+}
+
 // Do not serialize or remember this as a general-purpose saved password.
 #[derive(Clone)]
 pub struct StaticWep {
@@ -313,6 +357,14 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
         "OWE" | "owe" => text.push_str("require_owe=1\r\n"),
         _ => {}
     }
+    if let Some(policy) = n.windows_wpa {
+        if n.open || n.wep.is_some() || n.eap_machine.is_some() || n.windows_gcmp256
+            || (n.passphrase.is_none() && n.psk_hex.is_none())
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        text += &format!("windows_wpa={}\r\n", policy.policy());
+    }
     if n.windows_gcmp256 {
         text.push_str("windows_gcmp256=1\r\n");
     }
@@ -567,6 +619,38 @@ fn can_read_personal_key(auth: u32, cipher: u32) -> bool {
 }
 
 #[test]
+fn wlan_legacy_policy_is_bound_to_the_active_association() {
+    for (auth, cipher, name, suite, policy) in [
+        (4, 2, "WPAPSK", "TKIP", "wpa-tkip"),
+        (4, 4, "WPAPSK", "AES", "wpa-ccmp"),
+        (7, 2, "WPA2PSK", "TKIP", "rsn-tkip"),
+        (7, 4, "WPA2PSK", "AES", "rsn-ccmp"),
+    ] {
+        let p = WindowsWpa::current(auth, cipher).unwrap();
+        let xml = format!("<WLANProfile><SSID><name>Fixture</name></SSID><authEncryption>
+            <authentication>{name}</authentication><encryption>{suite}</encryption>
+            <useOneX>false</useOneX></authEncryption></WLANProfile>");
+        assert!(p.matches(&xml, "Fixture"));
+        assert!(!p.matches(&xml, "Other"));
+        assert!(!p.matches(&xml.replace(name, "WPA3SAE"), "Fixture"));
+        assert!(!p.matches(&xml.replace("false", "true"), "Fixture"));
+        let mut net = WlanNetwork {
+            windows_wpa: Some(p),
+            passphrase: Some("fixture-value".into()),
+            ..Default::default()
+        };
+        assert!(sta_text(&net, "tap", false, false, "").unwrap()
+            .contains(&format!("windows_wpa={policy}\r\n")));
+        net.open = true;
+        assert!(sta_text(&net, "tap", false, false, "").is_err());
+    }
+    for auth in [1, 2, 3, 6, 8, 9, 10, 11] {
+        assert!(WindowsWpa::current(auth, 2).is_none());
+        assert!(WindowsWpa::current(auth, 4).is_none());
+    }
+}
+
+#[test]
 fn wlan_wep_requires_explicit_matching_static_profile() {
     let xml = "<WLANProfile><SSID><name>Fixture</name></SSID><security><authEncryption>
         <authentication>open</authentication><encryption>WEP</encryption><useOneX>false</useOneX>
@@ -705,11 +789,23 @@ pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetw
                     .ok()
                     .and_then(|xml| machine_eap(&xml, &n.ssid, auth));
             }
-            if read_key && can_read_personal_key(auth, cipher) {
+            let wpa = WindowsWpa::current(auth, cipher);
+            if read_key && (can_read_personal_key(auth, cipher) || wpa.is_some()) {
                 if let Some((pass, psk)) = get_profile(i, &name(&b[8..520]), true)
                     .ok()
-                    .and_then(|xml| extract_shared_key(&xml))
+                    .and_then(|xml| {
+                        n.windows_wpa = wpa.filter(|policy| policy.matches(&xml, &n.ssid));
+                        if !can_read_personal_key(auth, cipher) && n.windows_wpa.is_none() {
+                            return None;
+                        }
+                        extract_shared_key(&xml)
+                    })
                 {
+                    if auth == 4 {
+                        n.security = "WPA-Personal".into();
+                    } else if cipher == 2 {
+                        n.security = "WPA2-TKIP".into();
+                    }
                     n.passphrase = pass;
                     n.psk_hex = psk
                 }
