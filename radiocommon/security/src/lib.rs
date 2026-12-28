@@ -2,6 +2,8 @@
 //! Station authentication primitives. No network, disk, or credential storage.
 #![cfg_attr(not(test), no_std)]
 
+mod wpi;
+
 use hkdf::Hkdf;
 use p256::{
     elliptic_curve::{
