@@ -155,6 +155,16 @@ bool StaConfig::load(const std::string &path, std::string &error) {
     else if (k == "passphrase") passphrase = v;
     else if (k == "psk") psk_hex = v;
     else if (k == "open") open = v == "1" || v == "true";
+    else if (k == "eap_machine_hex") {
+      if (v.empty() || v.size() > 131072 || (v.size() & 1) ||
+          v.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+        error = "invalid EAP configuration";
+        return false;
+      }
+      eap_config.resize(v.size() / 2);
+      if (!parse_hex(v, reinterpret_cast<uint8_t *>(eap_config.data()), eap_config.size())) return false;
+    }
+    else if (k == "require_eap_sha256") require_eap_sha256 = v == "1";
     else if (k == "require_sae") require_sae = v == "1";
     else if (k == "require_owe") require_owe = v == "1";
     else if (k == "windows_gcmp256") windows_gcmp256 = v == "1";
@@ -175,9 +185,12 @@ bool StaConfig::load(const std::string &path, std::string &error) {
   else if (!have_bssid) error = "bssid missing";
   else if (!awdl::fixed_schedule_channel(channel) && !(channel >= 52 && channel <= 144) && channel != 165)
     error = "unsupported channel " + std::to_string(channel);
+  else if (require_eap_sha256 && eap_config.empty()) error = "missing enterprise configuration";
+  else if (!eap_config.empty() && (open || require_sae || require_owe || !passphrase.empty() || !psk_hex.empty()))
+    error = "invalid enterprise authentication combination";
   else if (require_sae && (open || passphrase.empty() || !psk_hex.empty())) error = "SAE needs the password";
   else if (require_owe && !open) error = "OWE does not use a password";
-  else if (!open && psk_hex.empty() && (passphrase.size() < 8 || passphrase.size() > 63))
+  else if (!open && eap_config.empty() && psk_hex.empty() && (passphrase.size() < 8 || passphrase.size() > 63))
     error = "need a passphrase of 8-63 characters, a 64-digit psk, or open=1";
   if (!error.empty()) return false;
   return true;
@@ -200,7 +213,7 @@ const char *WifiStation::state_name() const {
 
 bool WifiStation::start(const StaConfig &cfg, std::string &error) {
   _cfg = cfg;
-  if (!_cfg.open) {
+  if (!_cfg.open && _cfg.eap_config.empty()) {
     if (!_cfg.psk_hex.empty()) {
       if (!parse_hex(_cfg.psk_hex, _pmk, 32)) {
         error = "psk is not 64 hex digits";
@@ -252,6 +265,9 @@ bool WifiStation::start(const StaConfig &cfg, std::string &error) {
 }
 
 void WifiStation::stop() {
+  _eap.close();
+  _eap_ready = false;
+  std::memset(_pmk, 0, sizeof(_pmk));
   if (_state == State::Idle) return;
   _tap.set_connected(false);
   _dev.sta_leave();
@@ -262,6 +278,10 @@ void WifiStation::stop() {
 
 /* Nothing from one join may leak into the next (Codex review #7, round 2 #8). */
 void WifiStation::reset_join_state() {
+  _eap.close();
+  _eap_ready = false;
+  _eap_starts = 0;
+  if (!_cfg.eap_config.empty()) std::memset(_pmk, 0, sizeof(_pmk));
   _ap_heard_us = _silence_probe_us = 0;
   _action_logged = 0;
   _ap_heard_running = false;
@@ -299,6 +319,8 @@ std::vector<uint8_t> WifiStation::rsn_ie() const {
 const char *WifiStation::akm_name() const {
   switch (_akm) {
   case Akm::None: return "open";
+  case Akm::Eap: return "802.1X";
+  case Akm::EapSha256: return "802.1X-SHA256";
   case Akm::Psk: return _pmf ? "WPA2, protected management frames" : "WPA2";
   case Akm::PskSha256: return "WPA2-SHA256";
   case Akm::Sae: return _sae_h2e ? "WPA3-SAE H2E" : "WPA3-SAE";
@@ -333,7 +355,18 @@ std::string WifiStation::choose_akm() {
     return "the selected WPA3 network has not advertised SAE";
   if (_cfg.require_owe && (!_beacon_seen || !_ap_rsn || !has(18)))
     return "the selected Enhanced Open network has not advertised OWE";
-  if (_cfg.open) {
+  if (!_cfg.eap_config.empty()) {
+    if (!_beacon_seen || !_ap_rsn) return "enterprise network needs a valid RSN advertisement";
+    if (has(5) && _ap_mfpc) {
+      _akm = Akm::EapSha256;
+      _pmf = true;
+    } else if (has(1) && !_cfg.require_eap_sha256) {
+      _akm = Akm::Eap;
+      _pmf = _ap_mfpr;
+    } else {
+      return "no matching enterprise authentication suite";
+    }
+  } else if (_cfg.open) {
     if (_beacon_seen && (_ap_rsn_any || (_ap_capab & 0x10)) && !(_ap_rsn && has(18)))
       return "the selected network is not open or Enhanced Open";
     _akm = Akm::None;
@@ -358,7 +391,7 @@ std::string WifiStation::choose_akm() {
     _akm = Akm::Psk;
     _pmf = _ap_mfpr;
   } else if (has(1) || has(5) || has(11) || has(12) || has(13)) {
-    return "WPA2/WPA3-Enterprise (802.1X) is not supported yet";
+    return "an eligible Windows 802.1X profile is required";
   } else {
     return "the network's key management is not supported";
   }
@@ -897,6 +930,11 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
     } else {
       _state = State::Handshake;
       _replay_valid = false;
+      if (enterprise()) {
+        if (!_eap.begin(_cfg.eap_config)) return fail("Windows could not start this 802.1X profile");
+        _eap_starts = 1;
+        send_eapol({2, 1, 0, 0}, false);
+      }
     }
     _state_since = _now;
   } else if (sub == 0xc0 || sub == 0xa0) { /* deauthentication, disassociation */
@@ -1515,7 +1553,7 @@ bool WifiStation::derive_ptk(const uint8_t anonce[32], uint8_t out[64]) {
   std::memcpy(data + 12, a_low ? anonce : _snonce, 32);
   std::memcpy(data + 44, a_low ? _snonce : anonce, 32);
   const unsigned bytes = 32 + sta_rsn::tk_len(_pairwise);
-  if (_akm == Akm::Psk) return crypto::prf_sha1(_pmk, 32, "Pairwise key expansion", data, sizeof(data), out, bytes);
+  if (_akm == Akm::Psk || _akm == Akm::Eap) return crypto::prf_sha1(_pmk, 32, "Pairwise key expansion", data, sizeof(data), out, bytes);
   return wpa3::kdf_sha256(_pmk, 32, "Pairwise key expansion", data, sizeof(data), out, bytes * 8);
 }
 
@@ -1563,7 +1601,7 @@ void WifiStation::take_igtk(const std::vector<uint8_t> &plain) {
 /* The EAPOL-Key MIC for the AKM in use (12.7.3): HMAC-SHA1 (AKM 2),
  * AES-CMAC (AKM 6, SAE), HMAC-SHA256 truncated (OWE, group 19). */
 bool WifiStation::compute_mic(const uint8_t *key, const uint8_t *data, size_t len, uint8_t out[16]) const {
-  if (_akm == Akm::PskSha256 || _akm == Akm::Sae) return wpa3::aes_cmac(key, data, len, out);
+  if (_akm == Akm::PskSha256 || _akm == Akm::EapSha256 || _akm == Akm::Sae) return wpa3::aes_cmac(key, data, len, out);
   uint8_t mac[32];
   const bool ok = _akm == Akm::Owe ? crypto::hmac_sha256(key, 16, data, len, mac) : crypto::hmac_sha1(key, 16, data, len, mac);
   std::memcpy(out, mac, 16);
@@ -1591,6 +1629,24 @@ bool WifiStation::send_eapol(const std::vector<uint8_t> &eapol, bool protect) {
 }
 
 void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) {
+  if (enterprise() && !_eap_ready) {
+    if (_state != State::Handshake || encrypted || !sta_eap::valid_request(body, len)) return;
+    _eap_starts = 0;
+    std::vector<uint8_t> reply;
+    switch (_eap.process(body, len, reply, _pmk)) {
+    case sta_eap::Peer::Action::Reply:
+      send_eapol(reply, false);
+      return;
+    case sta_eap::Peer::Action::Accepted:
+      _eap_ready = true;
+      _eap.close();
+      _state_since = _now;
+      return;
+    case sta_eap::Peer::Action::Failed:
+      return fail("Windows 802.1X authentication failed or requires user interaction");
+    default: return;
+    }
+  }
   if (plain() || len < 99 || body[1] != 3 || body[4] != 2) return;
   /* Only while a handshake can be going on: a late message after a failed
    * join must not refill what fail() cleared (round 2 #8). */
@@ -1892,6 +1948,15 @@ void WifiStation::tick(uint64_t now_us) {
     }
     break;
   case State::Handshake:
+    if (enterprise() && !_eap_ready) {
+      const uint64_t elapsed = now_us - _state_since;
+      if (elapsed > 30000000) fail("802.1X authentication timed out");
+      else if (_eap_starts && _eap_starts < 3 && elapsed > _eap_starts * 2000000ULL) {
+        ++_eap_starts;
+        send_eapol({2, 1, 0, 0}, false);
+      }
+      break;
+    }
     if (!_install_at && now_us - _state_since > kHandshakeTimeoutUS)
       fail("no 4-way handshake from the access point");
     break;

@@ -19,6 +19,28 @@
 
 namespace {
 
+void test_enterprise_peer() {
+  uint8_t identity[] = {2, 0, 0, 5, 1, 3, 0, 5, 1};
+  assert(sta_eap::valid_request(identity, sizeof(identity)));
+  assert(!sta_eap::valid_request(identity, sizeof(identity) - 1));
+  identity[7] = 4;
+  assert(!sta_eap::valid_request(identity, sizeof(identity)));
+  uint8_t success[] = {2, 0, 0, 4, 3, 3, 0, 4};
+  assert(sta_eap::valid_request(success, sizeof(success)));
+  uint8_t attr[56] = {0, 0, 1, 55, 16, 52, 0, 0, 32};
+  uint8_t pmk[32] = {};
+  attr[9] = 1;
+  attr[40] = 2;
+  assert(sta_eap::client_key(attr, sizeof(attr), pmk) && pmk[0] == 1 && pmk[31] == 2);
+  assert(!sta_eap::client_key(attr, sizeof(attr) - 1, pmk));
+  attr[4] = 17;
+  assert(!sta_eap::client_key(attr, sizeof(attr), pmk));
+  sta_eap::Peer peer;
+  assert(!peer.begin("<!DOCTYPE blocked>"));
+  std::vector<uint8_t> reply;
+  assert(peer.process(success, sizeof(success), reply, pmk) == sta_eap::Peer::Action::Ignore);
+}
+
 void test_station_ciphers() {
   using sta_rsn::Pairwise;
   const uint8_t suites[] = {0, 15, 172, 8, 0, 15, 172, 9, 0, 15, 172, 4};
@@ -39,6 +61,14 @@ void test_station_ciphers() {
     assert(!key.seal(frame, sizeof(frame), 1ULL << 48, 0, wire));
     assert(key.seal(frame, sizeof(frame), 0x010203040506ULL, 0, wire));
     assert(wire.size() == sizeof(frame) + 8 + (suite == Pairwise::Ccmp128 ? 8 : 16));
+    // Independent AES-GCM fixture: nonce 08090a0b0c0d010203040506,
+    // AAD 884102030405060708090a0b0c0d0e0f1011121300000500.
+    const uint8_t gc128[] = {0xfa, 0x52, 0xdf, 0xc0, 0x2f, 0xfb, 0xe7, 0xb5, 0x3a, 0x38,
+                               0x75, 0xc7, 0x7c, 0xaf, 0xe9, 0x45, 0xb2, 0xb1, 0xea, 0x3f};
+    const uint8_t gc256[] = {0xb8, 0xd2, 0x19, 0x01, 0x15, 0x73, 0x38, 0x54, 0xaa, 0x3d,
+                               0xa1, 0xdb, 0xb0, 0x59, 0x4b, 0xc4, 0x80, 0xcf, 0xbf, 0xdc};
+    if (suite == Pairwise::Gcmp128) assert(!std::memcmp(&wire[34], gc128, sizeof(gc128)));
+    if (suite == Pairwise::Gcmp256) assert(!std::memcmp(&wire[34], gc256, sizeof(gc256)));
     assert(ccmp::packet_number(&wire[26]) == 0x010203040506ULL);
     assert(key.open(wire.data(), wire.size(), clear));
     assert(clear.size() == sizeof(frame) + 8 && !std::memcmp(&clear[34], frame + 26, 4));
@@ -427,6 +457,7 @@ void test_rx_ba_reorder_window_shift_and_invariants() {
 } // namespace
 
 int main() {
+  test_enterprise_peer();
   test_station_ciphers();
   test_sae_h2e();
   test_reorder_session_state();

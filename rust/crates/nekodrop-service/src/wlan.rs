@@ -15,6 +15,7 @@ pub struct WlanNetwork {
     pub channel: i32,
     pub security: String,
     pub windows_gcmp256: bool,
+    pub eap_machine: Option<String>,
     pub passphrase: Option<String>,
     pub psk_hex: Option<String>,
     pub open: bool,
@@ -183,9 +184,45 @@ pub fn profile_xml(p: &SavedProfile, auth: &str) -> Option<String> {
         if p.auto_connect { "auto" } else { "manual" }
     ))
 }
+// Only inherit noninteractive machine policy from the current Windows association.
+// Never reinterpret a user profile as machine authentication or export EAP user data.
+fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
+    let one_x = element(xml, "OneX")?;
+    let config = element(one_x, "EAPConfig")?.trim();
+    let method = element(config, "EapMethod")?;
+    let method_type = value(method, "Type")?;
+    if value(element(xml, "SSID")?, "name")? != ssid
+        || !matches!((auth, value(xml, "authentication")?.as_str()), (6, "WPA2") | (11, "WPA3ENT"))
+        || value(xml, "useOneX")? != "true"
+        || value(one_x, "authMode")? != "machine"
+        || !matches!(method_type.as_str(), "13" | "21" | "25")
+        || !matches!(value(method, "AuthorId").as_deref(), None | Some("0" | "311"))
+        || value(method, "VendorId").is_some_and(|v| v != "0")
+        || config.len() > 65536
+        || config.contains("<!")
+        || element(config, "EapHostConfig").is_none()
+        || element(config, "Config").is_none()
+        || ["Password", "Credentials", "UserData", "KeyMaterial", "ConfigBlob"]
+            .iter().any(|name| element(config, name).is_some())
+    {
+        return None;
+    }
+    // Do not broaden the server trust configured for TLS, PEAP or TTLS.
+    let validation = element(config, "ServerValidation")?;
+    let names = value(validation, "ServerNames").or_else(|| value(validation, "ServerName"))?;
+    let root = value(validation, "TrustedRootCA").or_else(|| value(validation, "TrustedRootCAHash"))?;
+    if names.trim().is_empty() || root.trim().is_empty()
+        || ["PerformServerValidation", "AcceptServerName"]
+            .iter().any(|k| value(config, k).is_some_and(|v| v != "true"))
+    {
+        return None;
+    }
+    Some(config.to_owned())
+}
+
 /// Preflight only. A shared key lets the radio check the AP for CCMP or GCMP.
 pub fn unjoinable(n: &WlanNetwork) -> Option<&'static str> {
-    if n.open || n.passphrase.is_some() || n.psk_hex.is_some() {
+    if n.open || n.passphrase.is_some() || n.psk_hex.is_some() || n.eap_machine.is_some() {
         return None;
     }
     Some(match n.security.as_str() {
@@ -244,7 +281,23 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
     if !mac.is_empty() {
         text += &format!("mac={mac}\r\n")
     }
-    if n.open {
+    if let Some(config) = n.eap_machine.as_deref() {
+        use std::fmt::Write;
+        if n.open || n.passphrase.is_some() || n.psk_hex.is_some()
+            || !matches!(n.security.as_str(), "WPA2-Enterprise" | "WPA3-Enterprise")
+            || config.is_empty() || config.len() > 65536
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if n.security == "WPA3-Enterprise" {
+            text.push_str("require_eap_sha256=1\r\n");
+        }
+        text.push_str("eap_machine_hex=");
+        for byte in config.bytes() {
+            write!(text, "{byte:02x}").unwrap();
+        }
+        text.push_str("\r\n");
+    } else if n.open {
         text += "open=1\r\n"
     } else if let Some(k) = &n.psk_hex {
         text += &format!("psk={k}\r\n")
@@ -467,6 +520,36 @@ fn can_read_personal_key(auth: u32, cipher: u32) -> bool {
 }
 
 #[test]
+fn wlan_machine_eap_requires_matching_windows_policy() {
+    let xml = "<WLANProfile><SSID><name>Office</name></SSID><authentication>WPA2</authentication>
+        <useOneX>true</useOneX><OneX><authMode>machine</authMode><EAPConfig>
+        <EapHostConfig><EapMethod><Type>13</Type><AuthorId>311</AuthorId></EapMethod>
+        <Config><ServerValidation><ServerNames>radius.example</ServerNames>
+        <TrustedRootCA>aa bb</TrustedRootCA></ServerValidation></Config></EapHostConfig>
+        </EAPConfig></OneX></WLANProfile>";
+    for ty in ["13", "21", "25"] {
+        let machine = xml.replace(">13<", &format!(">{ty}<"));
+        let n = WlanNetwork {
+            ssid: "Office".into(),
+            security: "WPA2-Enterprise".into(),
+            eap_machine: Some(machine_eap(&machine, "Office", 6).unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(unjoinable(&n), None);
+        let text = sta_text(&n, "tap", false, false, "").unwrap();
+        assert_eq!(text.lines().filter(|line| line.starts_with("eap_machine_hex=")).count(), 1);
+        assert!(!text.contains("passphrase=") && !text.contains("open=1"));
+    }
+    assert!(machine_eap(xml, "Other", 6).is_none());
+    assert!(machine_eap(xml, "Office", 11).is_none());
+    assert!(machine_eap(xml, "Office", 8).is_none());
+    for (from, to) in [("machine", "user"), ("13", "26"), ("aa bb", ""),
+        ("radius.example", ""), ("<Config>", "<Config><Password>test</Password>")] {
+        assert!(machine_eap(&xml.replace(from, to), "Office", 6).is_none());
+    }
+}
+
+#[test]
 fn windows_gcmp256_does_not_rule_out_a_ccmp_association() {
     for auth in [7, 9] {
         assert!(can_read_personal_key(auth, 8));
@@ -512,7 +595,7 @@ pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetw
                     1 => "open".into(),
                     7 => "WPA2-Personal".into(),
                     6 => "WPA2-Enterprise".into(),
-                    8 => "WPA3-Enterprise".into(),
+                    8 | 11 => "WPA3-Enterprise".into(),
                     9 => "WPA3".into(),
                     10 => "OWE".into(),
                     _ => format!("auth {auth}"),
@@ -521,6 +604,11 @@ pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetw
                 open: matches!((auth, cipher), (1, 0) | (10, 4 | 8 | 9)),
                 ..Default::default()
             };
+            if read_key && matches!(auth, 6 | 11) && matches!(cipher, 4 | 8 | 9) {
+                n.eap_machine = get_profile(i, &name(&b[8..520]), false)
+                    .ok()
+                    .and_then(|xml| machine_eap(&xml, &n.ssid, auth));
+            }
             if read_key && can_read_personal_key(auth, cipher) {
                 if let Some((pass, psk)) = get_profile(i, &name(&b[8..520]), true)
                     .ok()

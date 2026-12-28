@@ -67,13 +67,14 @@ add_dependencies(station_security station_security_build)
 
 add_library(radiocommon_sta STATIC
   src/wifi_sta.cpp
+  src/sta_eap.cpp
   src/tap.cpp
   src/crypto.cpp
   src/wpa3.cpp
 )
 target_compile_definitions(radiocommon_sta PRIVATE ${RADIOCOMMON_DEFS})
 target_compile_options(radiocommon_sta PRIVATE ${RADIOCOMMON_OPTS})
-target_link_libraries(radiocommon_sta PUBLIC radiocommon station_security bcrypt setupapi)
+target_link_libraries(radiocommon_sta PUBLIC radiocommon station_security bcrypt setupapi eappprxy eappcfg ole32 oleaut32)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_executable(radiocommon_selftest tests/radiocommon_selftest.cpp)

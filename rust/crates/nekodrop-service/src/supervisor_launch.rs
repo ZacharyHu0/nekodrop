@@ -138,6 +138,11 @@ impl Supervisor {
                             s.config
                                 .unsupported_networks
                                 .retain(|_, v| v.seen_utc > expired);
+                            if net.eap_machine.is_some() && s.config.unsupported_networks
+                                .get(&net.ssid).is_some_and(|v| v.reason == "enterprise")
+                            {
+                                s.config.unsupported_networks.remove(&net.ssid);
+                            }
                             if let Some(reason) =
                                 s.config.unsupported_networks.get(&net.ssid).map(|b| b.reason.clone())
                             {
@@ -154,15 +159,17 @@ impl Supervisor {
                                 self.save(&s);
                                 return Ok(());
                             }
-                            s.rt.known.remember(
-                                &net.ssid,
-                                net.passphrase.clone(),
-                                net.psk_hex.clone(),
-                                net.open,
-                                None,
-                                true,
-                                None,
-                            );
+                            if net.eap_machine.is_none() {
+                                s.rt.known.remember(
+                                    &net.ssid,
+                                    net.passphrase.clone(),
+                                    net.psk_hex.clone(),
+                                    net.open,
+                                    None,
+                                    true,
+                                    None,
+                                );
+                            }
                             s.learn_category(&net, windows_private);
                             if !s.caps.station_on_24ghz && net.channel <= 14 {
                                 s.note(format!(
