@@ -38,3 +38,39 @@ jobs:
           shared-key: pr-debug-tests
           save-if: 'false'
       - run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-service wlan
+  radio:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Independent GCMP test fixture
+        shell: pwsh
+        run: |
+          node -e "const crypto=require('crypto');for(const n of [16,32]){const c=crypto.createCipheriv('aes-'+(8*n)+'-gcm',Buffer.from(Array.from({length:n},(_,i)=>i)),Buffer.from('08090a0b0c0d010203040506','hex'));c.setAAD(Buffer.from('884102030405060708090a0b0c0d0e0f1011121300000500','hex'));console.log('GCMP fixture',n,Buffer.concat([c.update(Buffer.from('01020304','hex')),c.final(),c.getAuthTag()]).toString('hex'))}"
+      - name: Offline backend builds
+        shell: pwsh
+        run: |
+          . ./scripts/toolchain.ps1
+          $tools = Initialize-Toolchain
+          $failed = @()
+          foreach ($src in 'iwxradio','mtradio','mtkradio','iwmradio') {
+            $out = "build/$src"
+            & $tools.CMake -S $src -B $out -G Ninja "-DCMAKE_MAKE_PROGRAM=$($tools.Ninja)" "-DCMAKE_CXX_COMPILER=$($tools.Cl)" -DCMAKE_BUILD_TYPE=Release
+            if ($LASTEXITCODE) { $failed += $src; continue }
+            $targets = switch ($src) {
+              'iwxradio' { 'winawdl_radio'; 'iwx_selftest' }
+              'iwmradio' { 'nekodrop-radio-iwm' }
+              'mtradio' { 'nekodrop-radio-mt'; 'ccmp_test' }
+              'mtkradio' { 'nekodrop-radio-mtk'; 'ccmp_test' }
+            }
+            & $tools.CMake --build $out --target $targets
+            if ($LASTEXITCODE) { $failed += $src; continue }
+            foreach ($test in 'iwx_selftest','ccmp_test') {
+              if (Test-Path "$out/$test.exe") {
+                & "$out/$test.exe"
+                if ($LASTEXITCODE) { $failed += "$src/$test" }
+              }
+            }
+          }
+          if ($failed) { throw "Offline checks failed: $failed" }
