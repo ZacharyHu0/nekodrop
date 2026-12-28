@@ -212,6 +212,7 @@ impl Supervisor {
         s.ssid.clear();
         s.scanning = false;
         s.rt.net = None;
+        s.rt.enterprise = None;
         s.rt.manual = false;
         s.rt.joined = None;
         s.rt.scan.clear();

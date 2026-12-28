@@ -273,7 +273,7 @@ pub struct EapProfile {
 
 // Only inherit the Windows association. No profile identity, account password,
 // opaque user blob or private key is imported into the station config.
-fn enterprise_eap(xml: &str, ssid: &str, auth: u32, console: Option<u64>) -> Option<EapProfile> {
+pub(crate) fn enterprise_eap(xml: &str, ssid: &str, auth: u32, console: Option<u64>) -> Option<EapProfile> {
     let one_x = element(xml, "OneX")?;
     let config = element(one_x, "EAPConfig")?.trim();
     let method = element(config, "EapMethod")?;
