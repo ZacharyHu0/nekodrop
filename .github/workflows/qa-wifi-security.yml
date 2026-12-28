@@ -1,0 +1,40 @@
+name: Station security checks
+on:
+  push:
+    branches: [codex/qa-wifi-security]
+permissions:
+  contents: read
+jobs:
+  station:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --manifest-path radiocommon/security/Cargo.toml
+      - name: Station bridge and handshake checks
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          . ./scripts/toolchain.ps1
+          $tools = Initialize-Toolchain
+          & $tools.CMake -S radiocommon -B build/common-ci -G Ninja "-DCMAKE_MAKE_PROGRAM=$($tools.Ninja)" "-DCMAKE_CXX_COMPILER=$($tools.Cl)" -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $tools.CMake --build build/common-ci --target radiocommon_selftest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build/common-ci/radiocommon_selftest.exe
+  service:
+    runs-on: windows-2025
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: rust
+          shared-key: pr-debug-tests
+          save-if: 'false'
+      - run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-service wlan
