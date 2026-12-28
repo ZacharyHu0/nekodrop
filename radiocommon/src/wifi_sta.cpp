@@ -197,6 +197,7 @@ bool StaConfig::load(const std::string &path, std::string &error) {
     else if (k == "require_eap_sha256") require_eap_sha256 = v == "1";
     else if (k == "require_sae") require_sae = v == "1";
     else if (k == "require_wapi") require_wapi = v == "1";
+    else if (k == "wapi_cert") wapi_cert = v == "1";
     else if (k == "require_owe") require_owe = v == "1";
     else if (k == "windows_gcmp256") windows_gcmp256 = v == "1";
     else if (k == "tap") tap = v;
@@ -216,6 +217,8 @@ bool StaConfig::load(const std::string &path, std::string &error) {
   else if (!have_bssid) error = "bssid missing";
   else if (!awdl::fixed_schedule_channel(channel) && !(channel >= 52 && channel <= 144) && channel != 165)
     error = "unsupported channel " + std::to_string(channel);
+  else if (wapi_cert && (!require_wapi || !psk_hex.empty() || !passphrase.empty()))
+    error = "WAPI-CERT cannot use a password";
   else if (require_wapi && (wep || open || require_sae || require_owe || require_eap_sha256 ||
            legacy != sta_wpa::Profile::None || windows_gcmp256 || !eap_config.empty() ||
            (!psk_hex.empty() && !passphrase.empty()))) error = "incompatible WAPI policy";
@@ -231,7 +234,7 @@ bool StaConfig::load(const std::string &path, std::string &error) {
     error = "invalid enterprise authentication combination";
   else if (require_sae && (open || passphrase.empty() || !psk_hex.empty())) error = "SAE needs the password";
   else if (require_owe && !open) error = "OWE does not use a password";
-  else if (!open && !wep && eap_config.empty() && psk_hex.empty() && (passphrase.size() < 8 || passphrase.size() > 63))
+  else if (!open && !wep && !wapi_cert && eap_config.empty() && psk_hex.empty() && (passphrase.size() < 8 || passphrase.size() > 63))
     error = "need a passphrase of 8-63 characters, a 64-digit psk, or open=1";
   if (!error.empty()) return false;
   return true;
@@ -408,7 +411,7 @@ std::vector<uint8_t> WifiStation::rsn_ie() const {
 const char *WifiStation::akm_name() const {
   switch (_akm) {
   case Akm::None: return "open";
-  case Akm::Wapi: return "WAPI-PSK";
+  case Akm::Wapi: return _cfg.wapi_cert ? "WAPI-CERT" : "WAPI-PSK";
   case Akm::Wep: return "static WEP";
   case Akm::Eap: return "802.1X";
   case Akm::Suite192: return "WPA3-Enterprise 192-bit";
@@ -435,20 +438,28 @@ std::string WifiStation::choose_akm() {
     if (!_beacon_seen || !_ap_wapi || _truncated_ies || !(_ap_capab & 0x10) || _ap_rsn_any || _ap_wpa ||
         _cfg.open || _cfg.wep || legacy_requested() || _cfg.require_owe || _cfg.require_sae ||
         _cfg.require_eap_sha256 || !_cfg.eap_config.empty() || _cfg.windows_gcmp256 ||
-        !sta_wapi::offers_psk(_ap_wapi_ie.data(), _ap_wapi_ie.size()))
-      return "the access point does not match the selected WAPI-PSK policy";
-    const bool raw = !_cfg.psk_hex.empty();
-    uint8_t key[32]{};
-    if (raw && (!_cfg.passphrase.empty() || !parse_hex(_cfg.psk_hex, key, sizeof(key))))
-      return "invalid WAPI key";
-    const bool ok = _wapi.begin(_cfg.bssid, _addr.data(), _ap_wapi_ie,
-        raw ? key : reinterpret_cast<const uint8_t *>(_cfg.passphrase.data()),
-        raw ? sizeof(key) : _cfg.passphrase.size());
-    for (volatile uint8_t &v : key) v = 0;
-    if (!ok) return "could not initialize WAPI-PSK";
+        _cfg.require_suite192)
+      return "the access point does not match the selected WAPI policy";
+    if (_cfg.wapi_cert) {
+      if (!_cfg.psk_hex.empty() || !_cfg.passphrase.empty() ||
+          !sta_wapi::offers_cert(_ap_wapi_ie.data(), _ap_wapi_ie.size()) ||
+          !_wapi.begin_certificate(_cfg.bssid, _addr.data(), _ap_wapi_ie,
+                                   sta_wapi::machine_profile(_cfg.ssid, _cfg.bssid)))
+        return "WAPI-CERT needs a matching machine profile";
+    } else {
+      const bool raw = !_cfg.psk_hex.empty();
+      uint8_t key[32]{};
+      if (raw && (!_cfg.passphrase.empty() || !parse_hex(_cfg.psk_hex, key, sizeof(key))))
+        return "invalid WAPI key";
+      const bool ok = _wapi.begin(_cfg.bssid, _addr.data(), _ap_wapi_ie,
+          raw ? key : reinterpret_cast<const uint8_t *>(_cfg.passphrase.data()),
+          raw ? sizeof(key) : _cfg.passphrase.size());
+      for (volatile uint8_t &v : key) v = 0;
+      if (!ok) return "could not initialize WAPI-PSK";
+    }
     _akm = Akm::Wapi;
     _sae_h2e = false;
-    _rsn_ie = sta_wapi::association();
+    _rsn_ie = sta_wapi::association(_cfg.wapi_cert);
     _join_rsnxe.clear();
     return "";
   }
@@ -1492,13 +1503,15 @@ void WifiStation::deliver(const uint8_t *da, const uint8_t *sa, const uint8_t *b
     if (std::memcmp(sa, _cfg.bssid, 6) || std::memcmp(da, _addr.data(), 6) ||
         body[-5] || body[-4] || body[-3]) return;
     std::vector<uint8_t> reply;
-    if (!_wapi.receive(body, len, reply) || reply.empty() ||
-        !send_data(_cfg.bssid, kEtherWai, reply.data(), reply.size(), encrypted)) return;
+    if (!_wapi.receive(body, len, reply) || reply.empty()) return;
+    for (const auto &part : sta_wapi::fragments(reply)) {
+      if (!send_data(_cfg.bssid, kEtherWai, part.data(), part.size(), encrypted)) return;
+    }
     if (_state == State::Handshake && reply[3] == 12 && _wapi.ready()) {
       _keys_installed = true;
       _state = State::Running;
       _tap.set_connected(true);
-      _log("station: connected (WAPI-PSK)");
+      _log(_cfg.wapi_cert ? "station: connected (WAPI-CERT)" : "station: connected (WAPI-PSK)");
     }
     return;
   }

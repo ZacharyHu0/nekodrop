@@ -72,13 +72,15 @@ add_library(radiocommon_sta STATIC
   src/sta_wep.cpp
   src/sta_wapi.cpp
   src/sta_wapi_cng.cpp
+  src/sta_wapi_cert.cpp
+  src/sta_wapi_store.cpp
   src/tap.cpp
   src/crypto.cpp
   src/wpa3.cpp
 )
 target_compile_definitions(radiocommon_sta PRIVATE ${RADIOCOMMON_DEFS})
 target_compile_options(radiocommon_sta PRIVATE ${RADIOCOMMON_OPTS})
-target_link_libraries(radiocommon_sta PUBLIC radiocommon station_security bcrypt crypt32 advapi32 wtsapi32 setupapi eappprxy eappcfg ole32 oleaut32)
+target_link_libraries(radiocommon_sta PUBLIC radiocommon station_security bcrypt ncrypt crypt32 advapi32 wtsapi32 setupapi eappprxy eappcfg ole32 oleaut32)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   add_executable(radiocommon_selftest tests/radiocommon_selftest.cpp tests/wapi_certificate_test.cpp)
