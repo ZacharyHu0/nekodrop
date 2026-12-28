@@ -358,6 +358,7 @@ impl SupervisorInner {
         if state != self.wifi {
             self.rt.confirmed = false;
             self.rt.joined = None;
+            self.rt.portal_join = None;
             if self.wifi == "connected" {
                 self.rt.down = Some(now);
             }
@@ -432,10 +433,12 @@ impl Supervisor {
             (id, j, s.rt.epoch)
         };
         let reply = self.hw.ping(id);
+        let portal = !matches!(reply, Gateway::Missing) && self.hw.captive_portal(id);
         let mut s = self.lock();
-        if s.rt.epoch != g || s.rt.joined != Some(joined) {
+        if s.rt.epoch != g || s.rt.joined != Some(joined) || s.config.station_tap_id != Some(id) {
             return;
         }
+        s.rt.portal_join = portal.then_some((id, joined));
         let alive = matches!(reply, Gateway::Alive(_));
         match reply {
             Gateway::Missing => {
