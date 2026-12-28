@@ -748,6 +748,11 @@ bool IwxDevice::sta_pause(bool pause) {
 }
 
 bool IwxDevice::sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) {
+  return sta_set_rsn_key(group, key_index, key, sta_rsn::Pairwise::Ccmp128);
+}
+
+bool IwxDevice::sta_set_rsn_key(bool group, unsigned key_index, const uint8_t *key, sta_rsn::Pairwise suite) {
+  if (!sta_rsn::tk_len(suite) || key_index > 3) return false;
   if (!_sta_sta_added) return false;
   if (use_mld()) {
     const uint8_t ver = cmd_version(IWX_DATA_PATH_GROUP, IWX_SEC_KEY_CMD);
@@ -755,7 +760,9 @@ bool IwxDevice::sta_set_key(bool group, unsigned key_index, const uint8_t key[16
       _log("station: SEC_KEY_CMD not advertised by firmware");
       return false;
     }
-    uint32_t flags = IWX_SEC_KEY_FLAG_CIPHER_CCMP;
+    uint32_t flags = suite == sta_rsn::Pairwise::Ccmp128 ? IWX_SEC_KEY_FLAG_CIPHER_CCMP
+                                                        : IWX_SEC_KEY_FLAG_CIPHER_GCMP;
+    if (suite == sta_rsn::Pairwise::Gcmp256) flags |= IWX_SEC_KEY_FLAG_KEY_SIZE;
     if (group) flags |= IWX_SEC_KEY_FLAG_MCAST_KEY;
     else if (_sta_mfp) flags |= IWX_SEC_KEY_FLAG_MFP;
     iwx_sec_key_cmd cmd{};
@@ -763,13 +770,13 @@ bool IwxDevice::sta_set_key(bool group, unsigned key_index, const uint8_t key[16
     cmd.u.add.sta_mask = htole32(1u << IWX_STATION_ID);
     cmd.u.add.key_id = htole32(key_index);
     cmd.u.add.key_flags = htole32(flags);
-    std::memcpy(cmd.u.add.key, key, 16);
+    std::memcpy(cmd.u.add.key, key, sta_rsn::tk_len(suite));
     if (!nic_lock()) return false;
     if (!group && _sta_ptk_flags) {
       mld_sec_key_remove(key_index, _sta_ptk_flags);
       _sta_ptk_flags = 0;
     } else if (group && key_index < 4 && ((_sta_gtk_mask >> key_index) & 1)) {
-      mld_sec_key_remove(key_index, flags);
+      mld_sec_key_remove(key_index, _sta_gtk_flags[key_index]);
       _sta_gtk_mask &= static_cast<uint8_t>(~(1u << key_index));
     }
     const int err =
@@ -780,18 +787,25 @@ bool IwxDevice::sta_set_key(bool group, unsigned key_index, const uint8_t key[16
       return false;
     }
     if (!group) _sta_ptk_flags = flags;
-    else if (key_index < 4) _sta_gtk_mask |= static_cast<uint8_t>(1u << key_index);
+    else {
+      _sta_gtk_flags[key_index] = flags;
+      _sta_gtk_mask |= static_cast<uint8_t>(1u << key_index);
+    }
     return true;
   }
   constexpr uint16_t kStaKeyMfp = 1u << 15; /* STA_KEY_MFP (iwlwifi fw/api/sta.h) */
+  // iwlwifi fw/api/sta.h: STA_KEY_FLG_GCMP, STA_KEY_FLG_KEY_32BYTES.
+  constexpr uint16_t kGcmp = 5, kKey32 = 1u << 12;
+  const uint16_t cipher = suite == sta_rsn::Pairwise::Ccmp128 ? IWX_STA_KEY_FLG_CCM :
+                          suite == sta_rsn::Pairwise::Gcmp256 ? kGcmp | kKey32 : kGcmp;
   iwx_add_sta_key_cmd cmd{};
   cmd.common.key_flags = htole16(static_cast<uint16_t>(
-      IWX_STA_KEY_FLG_CCM | IWX_STA_KEY_FLG_WEP_KEY_MAP |
+      cipher | IWX_STA_KEY_FLG_WEP_KEY_MAP |
       ((key_index << IWX_STA_KEY_FLG_KEYID_POS) & IWX_STA_KEY_FLG_KEYID_MSK) |
       (group ? IWX_STA_KEY_MULTICAST : 0) |
       (!group && _sta_mfp ? kStaKeyMfp : 0)));
   cmd.common.key_offset = group ? 1 : 0;
-  std::memcpy(cmd.common.key, key, 16);
+  std::memcpy(cmd.common.key, key, sta_rsn::tk_len(suite));
   cmd.common.sta_id = IWX_STATION_ID;
   cmd.transmit_seq_cnt = 0;
   if (!nic_lock()) return false;
@@ -1251,7 +1265,7 @@ void IwxDevice::sta_leave() {
         if (_sta_ptk_flags) mld_sec_key_remove(0, _sta_ptk_flags, true);
         for (unsigned i = 0; i < 4 && !_fw_error; i++) {
           if ((_sta_gtk_mask >> i) & 1)
-            mld_sec_key_remove(i, IWX_SEC_KEY_FLAG_CIPHER_CCMP | IWX_SEC_KEY_FLAG_MCAST_KEY, true);
+            mld_sec_key_remove(i, _sta_gtk_flags[i], true);
         }
         if (_sta_igtk_id && !_fw_error)
           mld_sec_key_remove(_sta_igtk_id,

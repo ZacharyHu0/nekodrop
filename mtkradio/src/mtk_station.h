@@ -37,6 +37,8 @@ public:
   bool sta_associated(uint16_t aid, uint8_t dtim_period) override;
   void sta_join_update(const StaParams &p) override { _params = p; }
   bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) override;
+  bool sta_gcmp() const override { return true; }
+  bool sta_set_rsn_key(bool group, unsigned key_index, const uint8_t *key, sta_rsn::Pairwise suite) override;
   bool sta_set_mfp(bool on) override {
     _mfp = on;
     return true;
