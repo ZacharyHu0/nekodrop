@@ -21,4 +21,4 @@ jobs:
           save-if: 'false'
       - run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-core -- airdrop_engine::tests::engine_ plugin_runtime::tests::bridge_idle_output_and_eof captive_portal_classification
       - if: success() || failure()
-        run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-gpui -- transfer_parity:: wireless::tests::
+        run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-gpui -- transfer_parity wireless::tests
