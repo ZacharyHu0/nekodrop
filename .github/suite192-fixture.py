@@ -14,7 +14,7 @@ const c = require("crypto").createCipheriv("id-aes256-wrap", Buffer.from(process
 process.stdout.write(Buffer.concat([c.update(require("fs").readFileSync(0)),c.final()]));
 """,ptk[24:56].hex()],input=plain)
 def packet(info, seq, nonce, data):
-    hdr = pack(">BBHBHHQ",2,3,103+len(data),2,info,32 if seq==2 else 0,seq)
+    hdr = pack(">BBHBHHQ",2,3,103+len(data),2,info,32 if info & 0x80 else 0,seq)
     msg = hdr + nonce + bytes(32+24) + pack(">H",len(data)) + data
     return msg[:81]+hmac.digest(ptk[:24],msg,"sha384")[:24]+msg[105:]
 print("SUITE192 ptk", ptk.hex())
