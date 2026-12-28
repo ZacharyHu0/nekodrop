@@ -18,6 +18,8 @@ struct Com {
   HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   ~Com() { if (SUCCEEDED(hr)) CoUninitialize(); }
 };
+constexpr DWORD kFlags = EAP_FLAG_MACHINE_AUTH | EAP_FLAG_NON_INTERACTIVE |
+                         EAP_FLAG_SERVER_VALIDATION_REQUIRED | EAP_FLAG_CONFG_READONLY;
 struct Blob {
   DWORD size = 0;
   BYTE *bytes = nullptr;
@@ -57,16 +59,21 @@ struct PeerError {
 };
 } // namespace
 
-bool Peer::begin(const std::string &config) {
-  close();
-  constexpr DWORD flags = EAP_FLAG_MACHINE_AUTH | EAP_FLAG_NON_INTERACTIVE;
+unsigned profile_method(const std::string &config) {
   EAP_METHOD_TYPE type{};
   Blob blob;
-  if (!config_blob(config, flags, type, blob) || EapHostPeerInitialize()) return false;
+  return config_blob(config, kFlags, type, blob) ? type.eapType.type : 0;
+}
+
+bool Peer::begin(const std::string &config) {
+  close();
+  EAP_METHOD_TYPE type{};
+  Blob blob;
+  if (!config_blob(config, kFlags, type, blob) || EapHostPeerInitialize()) return false;
   _initialized = true;
   PeerError error;
   EapAttributes attributes{};
-  _active = !EapHostPeerBeginSession(flags, type, &attributes, nullptr, blob.size, blob.bytes,
+  _active = !EapHostPeerBeginSession(kFlags, type, &attributes, nullptr, blob.size, blob.bytes,
                                     0, nullptr, 1398, nullptr, nullptr, nullptr, &_session, &error.ptr);
   return _active;
 }

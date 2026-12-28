@@ -90,6 +90,27 @@ struct StationNegotiationTest final : StaDevice {
 
 namespace {
 
+void test_tls_provider() {
+  // Offline XML conversion only: no WLAN profile, user, certificate, service or NIC changes.
+  const char *xml = R"xml(<EapHostConfig xmlns="http://www.microsoft.com/provisioning/EapHostConfig"
+    xmlns:m="http://www.microsoft.com/provisioning/EapCommon"
+    xmlns:b="http://www.microsoft.com/provisioning/BaseEapConnectionPropertiesV1"
+    xmlns:t="http://www.microsoft.com/provisioning/EapTlsConnectionPropertiesV1">
+    <EapMethod><m:Type>13</m:Type><m:AuthorId>0</m:AuthorId></EapMethod>
+    <Config><b:Eap><b:Type>13</b:Type><t:EapType>
+      <t:CredentialsSource><t:CertificateStore /></t:CredentialsSource>
+      <t:ServerValidation>
+        <t:DisableUserPromptForServerValidation>true</t:DisableUserPromptForServerValidation>
+        <t:ServerNames>radius.example</t:ServerNames>
+        <t:TrustedRootCA>0011223344556677889900112233445566778899</t:TrustedRootCA>
+      </t:ServerValidation>
+      <t:DifferentUsername>false</t:DifferentUsername>
+    </t:EapType></b:Eap></Config>
+  </EapHostConfig>)xml";
+  assert(sta_eap::profile_method(xml) == 13);
+  std::puts("Windows EAPHost converted the TLS fixture");
+}
+
 void test_enterprise_peer() {
   uint8_t identity[] = {2, 0, 0, 5, 1, 3, 0, 5, 1};
   assert(sta_eap::valid_request(identity, sizeof(identity)));
@@ -527,7 +548,8 @@ void test_rx_ba_reorder_window_shift_and_invariants() {
 
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+  if (argc == 2 && !std::strcmp(argv[1], "--eap-provider")) test_tls_provider();
   StationNegotiationTest{}.run();
   test_enterprise_peer();
   test_station_ciphers();

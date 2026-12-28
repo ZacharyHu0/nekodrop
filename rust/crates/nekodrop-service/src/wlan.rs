@@ -210,7 +210,9 @@ fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
     // Do not broaden the server trust configured for TLS, PEAP or TTLS.
     let validation = element(config, "ServerValidation")?;
     let names = value(validation, "ServerNames").or_else(|| value(validation, "ServerName"))?;
-    let root = value(validation, "TrustedRootCA").or_else(|| value(validation, "TrustedRootCAHash"))?;
+    let root = value(validation, "TrustedRootCA")
+        .or_else(|| value(validation, "TrustedRootCAHashes"))
+        .or_else(|| value(validation, "TrustedRootCAHash"))?;
     if names.trim().is_empty() || root.trim().is_empty()
         || ["PerformServerValidation", "AcceptServerName"]
             .iter().any(|k| value(config, k).is_some_and(|v| v != "true"))
@@ -528,7 +530,10 @@ fn wlan_machine_eap_requires_matching_windows_policy() {
         <TrustedRootCA>aa bb</TrustedRootCA></ServerValidation></Config></EapHostConfig>
         </EAPConfig></OneX></WLANProfile>";
     for ty in ["13", "21", "25"] {
-        let machine = xml.replace(">13<", &format!(">{ty}<"));
+        let mut machine = xml.replace(">13<", &format!(">{ty}<"));
+        if ty == "21" {
+            machine = machine.replace("TrustedRootCA", "TrustedRootCAHashes");
+        }
         let n = WlanNetwork {
             ssid: "Office".into(),
             security: "WPA2-Enterprise".into(),
@@ -540,6 +545,13 @@ fn wlan_machine_eap_requires_matching_windows_policy() {
         assert_eq!(text.lines().filter(|line| line.starts_with("eap_machine_hex=")).count(), 1);
         assert!(!text.contains("passphrase=") && !text.contains("open=1"));
     }
+    let ent = xml.replace(">WPA2<", ">WPA3ENT<");
+    let n = WlanNetwork {
+        security: "WPA3-Enterprise".into(),
+        eap_machine: Some(machine_eap(&ent, "Office", 11).unwrap()),
+        ..Default::default()
+    };
+    assert!(sta_text(&n, "tap", false, false, "").unwrap().contains("require_eap_sha256=1"));
     assert!(machine_eap(xml, "Other", 6).is_none());
     assert!(machine_eap(xml, "Office", 11).is_none());
     assert!(machine_eap(xml, "Office", 8).is_none());
