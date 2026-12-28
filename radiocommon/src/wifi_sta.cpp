@@ -370,7 +370,7 @@ void WifiStation::reset_join_state() {
   _install_at = 0;
   _join_ap_ie.clear();
   std::memset(_tkip_rx, 0, sizeof(_tkip_rx));
-  _tkip_group_rsc = 0;
+  _group_rsc = 0;
   _gtk_len = 0;
   _gtk_in_fw_valid = false;
   _last_reply.clear();
@@ -563,11 +563,11 @@ std::string WifiStation::choose_akm() {
  * a reinstall resets its sequence counters for nothing (round 2 #1). */
 bool WifiStation::install_gtk() {
   if (_gtk_in_fw_valid && _gtk_in_fw_idx == _gtk_index && std::memcmp(_gtk_in_fw, _gtk, _gtk_len) == 0) return true;
-  if (!_dev.sta_set_rsn_key(true, _gtk_index, _gtk, _group)) return false;
+  if (!_dev.sta_set_group_key(_gtk_index, _gtk, _group, _group_rsc)) return false;
   std::memcpy(_gtk_in_fw, _gtk, _gtk_len);
   _gtk_in_fw_idx = static_cast<uint8_t>(_gtk_index);
   if (_group == sta_rsn::Pairwise::Tkip)
-    for (auto &pn : _tkip_rx[1]) pn = _tkip_group_rsc;
+    for (auto &pn : _tkip_rx[1]) pn = _group_rsc;
   _gtk_in_fw_valid = true;
   return true;
 }
@@ -2174,7 +2174,7 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
         return fail("could not unwrap the group key");
       if (!_join_ap_ie.empty() && !sta_wpa::authenticated_ie(plain.data(), plain.size(), false, _join_ap_ie))
         return fail("RSN policy changed during authentication");
-      _tkip_group_rsc = le48(body + 65);
+      _group_rsc = le48(body + 65);
       if (_akm == Akm::Sae && !matches_rsnxe(plain))
         return fail("SAE: RSN extension changed between discovery and handshake");
       if (!take_gtk(plain)) return fail("message 3/4 carries no usable group key");
@@ -2253,7 +2253,7 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
       if (!take_gtk(plain)) return fail("no group key in group key update");
       take_igtk(plain);
     }
-    _tkip_group_rsc = le48(body + 65);
+    _group_rsc = le48(body + 65);
     if (!install_gtk()) return fail("the firmware refused the new group key");
     if (!install_igtk()) return fail("the firmware refused the new integrity group key");
     std::vector<uint8_t> g2 = make_reply(key_version() | kKeyMic | kKeySecure | (wpa1() ? info & 0x30 : 0), {});

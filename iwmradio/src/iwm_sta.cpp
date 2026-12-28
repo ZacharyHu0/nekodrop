@@ -471,6 +471,42 @@ bool IwmDevice::sta_set_key(bool group, unsigned key_index, const uint8_t key[16
   return sta_install_key(group, key_index, key);
 }
 
+// 9000-series v1 key commands only install CCMP. For GCMP keep
+// the selected key on the host; never label it as a firmware CCM key.
+bool IwmDevice::sta_set_rsn_key(bool group, unsigned id, const uint8_t *key, sta_rsn::Pairwise suite) {
+  if (group) return sta_set_group_key(id, key, suite, 0);
+  if (id != 0 || !_sta_assoc) return false;
+  const bool ccmp = suite == sta_rsn::Pairwise::Ccmp128;
+  if ((!ccmp || _sta_pmf) && !_sta_pair.install(key, suite, 0, 0)) return false;
+  if (ccmp) return sta_install_key(false, 0, key);
+  _sta_ptk_pn = 0;
+  return true;
+}
+
+bool IwmDevice::sta_set_group_key(unsigned id, const uint8_t *key, sta_rsn::Pairwise suite, uint64_t rsc) {
+  if (!_sta_assoc) return false;
+  if (suite == sta_rsn::Pairwise::Ccmp128) return sta_install_key(true, id, key);
+  return _sta_group.install(key, suite, id, rsc);
+}
+
+bool IwmDevice::sta_open_protected(RxFrame &rf, std::vector<uint8_t> &clear) {
+  if (rf.len < 24 || !(rf.data[1] & 0x40)) return false;
+  const bool group = (rf.data[4] & 1) != 0;
+  if (std::memcmp(rf.data + 10, _sta_params.bssid, 6) ||
+      (!group && std::memcmp(rf.data + 4, _sta_params.addr, 6))) return false;
+  auto &key = group ? _sta_group : _sta_pair;
+  if (!key.gcmp()) {
+    if ((rf.status & 0x0700u) == 0x0200u && (rf.status & 0x0840u) == 0x0840u) return true;
+    if (group || !_sta_pmf || (rf.data[0] & 0x0c)) return false;
+  }
+  if (!key.receive(rf.data, rf.len, clear)) return false;
+  rf.data = clear.data();
+  rf.len = clear.size();
+  rf.mic_stripped = true;
+  rf.status = kStaRxDecDone | kStaRxMicOk;
+  return true;
+}
+
 uint32_t IwmDevice::sta_tx_rate(const TxRate &rate) const {
   const uint32_t ant = valid_tx_ant();
   const bool has2 = (ant & 3u) == 3u;
@@ -553,6 +589,10 @@ int IwmDevice::sta_transmit(const uint8_t *frame, size_t len, const TxRate &rate
       if (tid == 6) ac = IWM_AC_VO;
       else if (tid == 5) ac = IWM_AC_VI;
       else if (tid == 1 || tid == 2) ac = IWM_AC_BK;
+    }
+    if (encrypt && (mgmt || _sta_pair.gcmp())) {
+      if (!_sta_pair.protect(frame, len, _sta_ptk_pn, _sta_sealed)) return -1;
+      return sta_tx_frame(_sta_sealed.data(), _sta_sealed.size(), rate, false, ac, kick) ? 0 : -1;
     }
     return sta_tx_frame(frame, len, rate, encrypt, ac, kick) ? 0 : -1;
   }
@@ -901,6 +941,9 @@ void IwmDevice::sta_teardown(bool full) {
 }
 
 void IwmDevice::sta_leave() {
+  _sta_pair.clear();
+  _sta_group.clear();
+  _sta_pmf = false;
   if (_active_rx_cb) {
     /* Defer the teardown out of the RX callback, but keep _sta_active set:
      * sta_teardown() uses it to decide whether the TX queues, aggregation
@@ -1011,6 +1054,12 @@ int IwmDevice::sta_transmit_agg(const uint8_t *frame, size_t len, bool encrypt, 
   if (!frame || len < 26 || len > 2304) return -1;
   if (_sta_aggq.queued >= IWM_TX_RING_COUNT - 4) return -1;
   if (!_sta_aggq.desc) return -1;
+  if (encrypt && _sta_pair.gcmp()) {
+    if (!_sta_pair.protect(frame, len, _sta_ptk_pn, _sta_sealed) || _sta_sealed.size() > 2304) return -1;
+    frame = _sta_sealed.data();
+    len = _sta_sealed.size();
+    encrypt = false;
+  }
 
   const size_t hdrlen = sta_hdrlen(frame, len);
   if (hdrlen < 26 || hdrlen > len) return -1;

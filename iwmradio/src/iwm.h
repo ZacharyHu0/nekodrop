@@ -15,6 +15,7 @@
 #include "proxy.h"
 #include "rx_reorder.h"
 #include "sta_device.h"
+#include "sta_host_cipher.h"
 
 struct IwmRxFrame {
   const uint8_t *data = nullptr;
@@ -142,7 +143,12 @@ public:
   bool sta_associated(uint16_t aid, uint8_t dtim_period);
   void sta_join_update(const StaParams &p);
   bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]);
-  bool sta_set_mfp(bool on) { (void)on; return true; }
+  bool sta_host_bip() const { return true; }
+  bool sta_gcmp() const { return true; }
+  bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *key, sta_rsn::Pairwise suite);
+  bool sta_set_group_key(unsigned id, const uint8_t *key, sta_rsn::Pairwise suite, uint64_t rsc);
+  bool sta_set_mfp(bool on) { _sta_pmf = on; return true; }
+  bool sta_open_protected(RxFrame &rf, std::vector<uint8_t> &clear);
   /* sec_ctl is chosen per frame, so message 4 still leaves in the clear. */
   bool sta_keys_before_m4() const { return true; }
   bool sta_set_igtk(unsigned, const uint8_t[16], uint64_t) { return false; }
@@ -504,6 +510,9 @@ private:
   uint32_t _sta_time_event_uid = 0;
   uint8_t _sta_ba_tids = 0;
   uint8_t _sta_baid[8]{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+  bool _sta_pmf = false;
+  StaHostCipher _sta_pair, _sta_group;
+  std::vector<uint8_t> _sta_sealed;
   uint8_t _sta_ptk[16]{};
   uint8_t _sta_gtk[16]{};
   uint8_t _sta_gtk_idx = 1;
