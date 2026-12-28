@@ -23,6 +23,7 @@ struct Sim {
     current: Option<WlanNetwork>,
     silent: bool,
     no_gateway: bool,
+    portal_tap: Option<Uuid>,
     restore_fail: bool,
     fail_proxy: bool,
     proxy_changes_owner_on_failure: bool,
@@ -278,6 +279,9 @@ impl HardwareBackend for MockHardwareBackend {
     fn has_gateway(&self, _: Uuid) -> bool {
         self.record("gateway");
         !self.state().no_gateway
+    }
+    fn captive_portal(&self, id: Uuid) -> bool {
+        self.state().portal_tap == Some(id)
     }
     fn ping(&self, _: Uuid) -> Gateway {
         self.record("ping");
@@ -2549,6 +2553,35 @@ pub fn selftest() {
     rtl_fragmented_dma();
     retry_and_cancel();
     control_contract()
+}
+
+#[test]
+fn wlan_captive_portal_follows_only_the_active_station_join() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().current = Some(WlanNetwork {
+        ssid: "Guest".into(), bssid: "02:11:22:33:44:55".into(),
+        security: "open".into(), open: true, channel: 36, ..Default::default()
+    });
+    boot(&s, &h, t);
+    h.line("event: wifi connected");
+    s.tick(t + sec(1));
+    let id = s.lock().config.station_tap_id.unwrap();
+    h.state().portal_tap = Some(Uuid::new_v4());
+    s.probe(t + sec(22));
+    assert!(s.snapshot()["portalUrl"].is_null());
+    h.state().portal_tap = Some(id);
+    h.state().silent = true;
+    s.probe(t + sec(38));
+    assert_eq!(s.snapshot()["portalUrl"], "http://www.msftconnecttest.com/redirect");
+    h.state().portal_tap = None;
+    s.probe(t + sec(54));
+    assert!(s.snapshot()["portalUrl"].is_null());
+    h.state().portal_tap = Some(id);
+    s.probe(t + sec(70));
+    assert!(s.snapshot()["portalUrl"].is_string());
+    s.lock().wifi_state("failed", "", false, t + sec(71));
+    s.lock().wifi_state("connected", "", false, t + sec(72));
+    assert!(s.snapshot()["portalUrl"].is_null());
 }
 
 #[test]

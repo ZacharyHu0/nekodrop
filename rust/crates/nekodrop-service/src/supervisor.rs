@@ -137,6 +137,7 @@ pub trait HardwareBackend: Send + Sync {
     fn release(&self, id: Uuid) -> Result<()>;
     fn has_gateway(&self, id: Uuid) -> bool;
     fn ping(&self, id: Uuid) -> Gateway;
+    fn captive_portal(&self, _id: Uuid) -> bool { false }
     fn dns(&self, id: Uuid, joined: Instant);
     fn radio(&self, launch: RadioLaunch, generation: u64) -> Result<()>;
     fn awdl(
@@ -208,6 +209,7 @@ struct SupervisorRuntime {
     station: bool,
     confirmed: bool,
     joined: Option<Instant>,
+    portal_join: Option<(Uuid, Instant)>,
     probe: Option<Instant>,
     gateway: Option<std::net::Ipv4Addr>,
     answered: HashSet<std::net::Ipv4Addr>,
@@ -283,6 +285,7 @@ impl SupervisorRuntime {
             station: false,
             confirmed: false,
             joined: None,
+            portal_join: None,
             probe: None,
             gateway: None,
             answered: HashSet::new(),
@@ -611,7 +614,7 @@ impl SupervisorInner {
         let known = self.rt.known.all().iter().map(|k| {
             json!({"ssid": k.ssid, "auto": k.auto_connect, "hidden": k.hidden})
         }).collect::<Vec<_>>();
-        json!({
+        let mut state = json!({
             "event": events::STATE,
             "radio": self.state.as_str(),
             "mode": self.config.mode.as_wire_str(),
@@ -652,7 +655,14 @@ impl SupervisorInner {
             "concurrentSupported": self.active_profile.is_none() || self.caps.supports_concurrent_wifi,
             "networks": self.networks(),
             "known": known,
-        })
+        });
+        if self.rt.station && self.wifi == "connected" && self.rt.portal_join.is_some()
+            && self.rt.portal_join == self.config.station_tap_id.zip(self.rt.joined)
+        {
+            // Matches the existing manual "Open sign-in" action. No auto-open.
+            state["portalUrl"] = json!("http://www.msftconnecttest.com/redirect");
+        }
+        state
     }
 }
 
