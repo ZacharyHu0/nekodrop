@@ -30,6 +30,8 @@ public:
   bool set(const uint8_t *tk, sta_rsn::Pairwise suite = sta_rsn::Pairwise::Ccmp128);
   void clear();
   bool valid() const { return _key != nullptr; }
+  // Authenticate a BIP-GMAC-256 body (all AAD, zero ciphertext).
+  bool verify_gmac(const uint8_t nonce[12], const uint8_t *aad, size_t n, const uint8_t tag[16]) const;
 
   /* `plain`: a frame without the protected bit. Out: the same header with
    * the protected bit, the CCMP header (PN, key ID), the sealed body and the

@@ -24,7 +24,8 @@ struct StationNegotiationTest final : StaDevice {
   StaParams params{};
   bool allow_gcmp = true, allow_tkip = false;
   unsigned installed = 0;
-  bool allow_gmac = false;
+  bool allow_gmac = false, host_bip = false;
+  bool sta_host_bip() const override { return host_bip; }
   std::vector<uint8_t> pair192, group192, integrity192;
   bool sta_bip_gmac256() const override { return allow_gmac; }
   bool sta_set_igtk256(unsigned id, const uint8_t *key, uint64_t rsc) override {
@@ -142,7 +143,17 @@ struct StationNegotiationTest final : StaDevice {
     assert(!s.mic_ok(m3.data(), 99));
     s.handle_eapol(m3.data(), m3.size(), false);
     assert(sent.size() == 32 + 107 && sent[37] == 3 && sent[38] == 8 && sent[35] == 103);
+    const Bytes expected_m4 = {
+        0x02,0x03,0x00,0x67,0x02,0x03,0x08,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x02,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x86,0x97,0xd3,0x66,0x29,0x96,0x44,0x42,0x3f,0x64,0xef,0x2b,0x26,0x30,0xd5,
+        0x18,0x57,0xed,0xc9,0xb3,0xbd,0x30,0xe5,0xfd,0x00,0x00,
+    };
     assert(s.mic_ok(&sent[32], 107) && pair192.empty());
+    assert(Bytes(sent.begin()+32, sent.end()) == expected_m4);
     s.tick(22000);
     assert(s._state == WifiStation::State::Running && s._keys_installed);
     assert(pair192 == Bytes(ptk.begin() + 56, ptk.end()));
@@ -151,6 +162,60 @@ struct StationNegotiationTest final : StaDevice {
       assert(group192[i] == 64 + i && integrity192[i] == 96 + i);
     allow_gmac = false;
     std::puts("PASS: WPA3-Enterprise 192-bit RSN, EAPOL SHA384, AES256 wrap and BIP-GMAC-256");
+  }
+
+  void check_bip() {
+    using Bytes = std::vector<uint8_t>;
+    const Bytes gmac = {
+        0xa0,0x00,0x00,0x00,0xff,0xff,0xff,0xff,0xff,0xff,0x02,0x00,0x00,0x00,0x00,0x01,
+        0x02,0x00,0x00,0x00,0x00,0x01,0x00,0x00,0x08,0x00,0x4c,0x18,0x04,0x00,0x02,0x02,
+        0x03,0x04,0x05,0x06,0xf9,0x22,0x61,0x38,0xc0,0x59,0x21,0x03,0x53,0xea,0x7d,0xa1,
+        0xa8,0x25,0x05,0x88,
+    };
+    const Bytes cmac = {
+        0xa0,0x00,0x00,0x00,0xff,0xff,0xff,0xff,0xff,0xff,0x02,0x00,0x00,0x00,0x00,0x01,
+        0x02,0x00,0x00,0x00,0x00,0x01,0x00,0x00,0x08,0x00,0x4c,0x10,0x04,0x00,0x02,0x02,
+        0x03,0x04,0x05,0x06,0x20,0x2d,0x0e,0x6f,0x9e,0x40,0x14,0xe1,
+    };
+    host_bip = true;
+    for (bool wide : {true, false}) {
+      WifiStation s(*this, [](const std::string &) {});
+      s._cfg.bssid[0] = 2;
+      s._cfg.bssid[5] = 1;
+      s._state = WifiStation::State::Running;
+      s._pmf = s._keys_installed = s._igtk_valid = true;
+      s._akm = wide ? WifiStation::Akm::Suite192 : WifiStation::Akm::Sae;
+      for (unsigned i = 0; i < 32; ++i) s._igtk[i] = uint8_t(96+i);
+      s._igtk_ipn = 0x060504030201ULL;
+      assert(s.install_igtk());
+      Bytes f = wide ? gmac : cmac;
+      RxFrame rx{};
+      rx.data = f.data();
+      rx.len = f.size();
+      for (size_t off : {10, 16, 24, 26, 28, 30, 36}) {
+        f[off] ^= 1;
+        s.on_frame(rx);
+        assert(s._state == WifiStation::State::Running && s._bip_ipn == s._igtk_ipn);
+        f[off] ^= 1;
+      }
+      f[1] |= 8;
+      assert(s.verify_group_mgmt(f.data(), f.size()));
+      assert(s.install_igtk() && !s.verify_group_mgmt(f.data(), f.size()));
+      s.on_frame(rx);
+      assert(s._state == WifiStation::State::Running);
+      s.reset_join_state();
+      assert(!s.verify_group_mgmt(f.data(), f.size()));
+      s._keys_installed = s._igtk_valid = s._pmf = true;
+      for (unsigned i = 0; i < 32; ++i) {
+        assert(!s._igtk[i] && !s._igtk_in_fw[i]);
+        s._igtk[i] = uint8_t(96+i);
+      }
+      assert(s.install_igtk());
+      s.on_frame(rx);
+      assert(s._state == WifiStation::State::Failed);
+    }
+    host_bip = false;
+    std::puts("PASS: BIP CMAC/GMAC authenticated group disconnect, tamper and replay checks");
   }
 
   void check_wpa() {
@@ -432,6 +497,7 @@ struct StationNegotiationTest final : StaDevice {
 
   void run() {
     check_suite192();
+    check_bip();
     check_wapi();
     check_static_wep();
     check_wpa();

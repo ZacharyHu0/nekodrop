@@ -7,7 +7,8 @@
  * WPA2-Personal (AKM 2, with management frame protection when the network
  * requires it), WPA2-Personal SHA-256 (AKM 6), WPA3-Personal (SAE, AKM 8,
  * hunting and pecking or H2E) and Enhanced Open (OWE, AKM 18).
- * Windows EAPHost machine profiles use AKM 1/5.
+ * Windows EAPHost machine profiles use AKM 1/5 or EAP-TLS with AKM 12.
+ * WAPI-PSK uses independent WAI/WPI keys and an explicit profile.
  * Static WEP requires an explicit Windows profile. No RSN-to-WEP fallback.
  */
 #pragma once
@@ -20,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "ccmp.h"
 #include "sta_device.h"
 #include "sta_eap.h"
 #include "sta_wep.h"
@@ -98,6 +100,7 @@ public:
   enum class State { Idle, Listening, Authenticating, Associating, Handshake, Running, Failed };
 
   WifiStation(StaDevice &dev, Logger log) : _dev(dev), _log(std::move(log)) {}
+  ~WifiStation() { clear_link_keys(true); }
 
   bool start(const StaConfig &cfg, std::string &error);
   /* Whether a received frame belongs to the station (our BSS). */
@@ -188,6 +191,7 @@ private:
   void deliver(const uint8_t *da, const uint8_t *sa, const uint8_t *body, size_t len, bool encrypted);
   void handle_eapol(const uint8_t *body, size_t len, bool encrypted);
   bool send_eapol(const std::vector<uint8_t> &eapol, bool protect);
+  void clear_link_keys(bool clear_master);
   void reset_join_state();
   /* Key management for this join, from the beacon's RSN element: "" or why not. */
   std::string choose_akm();
@@ -216,6 +220,7 @@ private:
   void sae_send_confirm();
   void handle_sae(uint16_t seq, uint16_t status, const uint8_t *body, size_t len);
   bool install_igtk();
+  bool verify_group_mgmt(const uint8_t *frame, size_t len);
   bool install_gtk();
   void learn_beacon(const uint8_t *f, size_t len);
   void fail(const std::string &why);
@@ -288,6 +293,9 @@ private:
   uint8_t _igtk[32] = {}, _igtk_in_fw[32] = {};
   unsigned _igtk_id = 4;
   uint64_t _igtk_ipn = 0;
+  ccmp::Key _bip_gmac;
+  uint64_t _bip_ipn = 0;
+  unsigned _bip_id = 0;
   bool _igtk_valid = false, _igtk_in_fw_valid = false;
   bool _he_asked = false; /* the last association request carried HE Capabilities */
 

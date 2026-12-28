@@ -141,6 +141,23 @@ bool Key::seal(const uint8_t *plain, size_t len, uint64_t pn, unsigned key_id, s
          done == body;
 }
 
+bool Key::verify_gmac(const uint8_t nonce[12], const uint8_t *aad, size_t n, const uint8_t tag[16]) const {
+  if (!_key || _suite != sta_rsn::Pairwise::Gcmp256 || !aad || !n || n > 65535) return false;
+  uint8_t expected[16];
+  std::memcpy(expected, tag, sizeof(expected));
+  BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO info;
+  BCRYPT_INIT_AUTH_MODE_INFO(info);
+  info.pbNonce = const_cast<PUCHAR>(nonce);
+  info.cbNonce = 12;
+  info.pbAuthData = const_cast<PUCHAR>(aad);
+  info.cbAuthData = static_cast<ULONG>(n);
+  info.pbTag = expected;
+  info.cbTag = sizeof(expected);
+  ULONG done = 0;
+  return BCryptDecrypt(static_cast<BCRYPT_KEY_HANDLE>(_key), nullptr, 0, &info, nullptr, 0,
+                       nullptr, 0, &done, 0) >= 0 && done == 0;
+}
+
 bool Key::open(const uint8_t *frame, size_t len, std::vector<uint8_t> &out) const {
   const size_t h = header_len(frame, len);
   const size_t tag_len = sta_rsn::mic_len(_suite);
