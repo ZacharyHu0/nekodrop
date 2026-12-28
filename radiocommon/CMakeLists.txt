@@ -58,7 +58,7 @@ add_custom_command(OUTPUT "${STA_SECURITY_LIB}"
   COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-C target-feature=+crt-static"
     "${RADIO_CARGO}" build --release --locked --manifest-path "${STA_SECURITY_DIR}/Cargo.toml"
     --target-dir "${STA_SECURITY_TARGET}"
-  DEPENDS security/Cargo.toml security/Cargo.lock security/src/lib.rs
+  DEPENDS security/Cargo.toml security/Cargo.lock security/src/lib.rs security/src/wpi.rs
   VERBATIM)
 add_custom_target(station_security_build DEPENDS "${STA_SECURITY_LIB}")
 add_library(station_security STATIC IMPORTED GLOBAL)
