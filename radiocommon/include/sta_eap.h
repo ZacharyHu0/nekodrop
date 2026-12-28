@@ -22,6 +22,8 @@ private:
   bool _initialized = false, _active = false;
 };
 
+// Verify that the installed EAP method can consume the profile without starting a session.
+unsigned profile_method(const std::string &config);
 bool client_key(const uint8_t *attr, size_t len, uint8_t pmk[32]);
 bool valid_request(const uint8_t *packet, size_t len);
 } // namespace sta_eap
