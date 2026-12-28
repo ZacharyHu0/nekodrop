@@ -1017,10 +1017,9 @@ impl Supervisor {
                     cfg.radio_baseline.get_or_insert([None;5])[index].get_or_insert(*slot);
                     *slot=on!=0;
                     }
+                    // Saving commits the already running trial; unlike cancellation,
+                    // it does not relaunch the radio or reselect a channel.
                     s.trial=None;
-                    if key == "pinChannel" {
-                        s.reset_channel_selection();
-                    }
                     s.next_trial=Some(now+Duration::from_secs(120));
                     save=true;
                 }
