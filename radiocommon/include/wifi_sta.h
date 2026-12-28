@@ -44,7 +44,7 @@ struct StaConfig {
   uint64_t eap_logon = 0; // zero means machine authentication
   std::optional<sta_wep::Profile> wep;
   sta_wpa::Profile legacy = sta_wpa::Profile::None;
-  bool require_eap_sha256 = false, require_suite192 = false, require_wapi = false;
+  bool require_eap_sha256 = false, require_suite192 = false, require_wapi = false, wapi_cert = false;
   bool require_sae = false, require_owe = false; /* preserve the selected network's authentication */
   bool windows_gcmp256 = false; /* require positive CCMP evidence before association */
   std::string tap;        /* TAP adapter name or GUID; empty: the first */
