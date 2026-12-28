@@ -94,8 +94,13 @@ fn ask(req: &Value) -> io::Result<Value> {
 fn host(name: &str, args: &Value) -> Result<Value, &'static str> {
     let v = ask(&json!({"name":name,"arguments":args}))
         .map_err(|_| "Open nekodrop → AI assistant → Enable MCP, then retry.")?;
+    host_reply(v)
+}
+
+fn host_reply(v: Value) -> Result<Value, &'static str> {
     if v.get("error").is_some() {
         return Err(match v["error"].as_str() {
+            Some("folder_unsupported") => "Archive the folder as a ZIP file first, then send the ZIP with send_files.",
             Some("report_save_failed") => "Could not save. Use prepare_feedback with kind=group for the full report in chat.",
             Some("result_too_large") => "Result exceeds the local response limit. Narrow the selection.",
             Some("action_failed") => "The desktop operation failed. Check its local status before retrying.",
@@ -464,6 +469,12 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn send_folder_error_explains_the_next_step() {
+        let message = host_reply(json!({"error":"folder_unsupported"})).unwrap_err();
+        assert!(message.contains("ZIP") && message.contains("send_files"));
+        assert_eq!(host_reply(json!({"requested":true})).unwrap()["requested"], true);
+    }
     #[test]
     fn wiki() {
         assert!(search("iPhone 搜不到电脑")

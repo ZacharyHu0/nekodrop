@@ -20,7 +20,7 @@ Keyboard navigation works without MCP. Use Tab or Shift+Tab, arrows on the navig
 
 Ask your assistant to list nearby phones and protocols, send the clipboard to a specific phone or locate a recent download. Start with `overview`.
 
-- `devices_list` lists peers, groups, progress and offers. Select one device with `send_files`, `send_text`, `send_link` or `send_clipboard`. Respond once with `receive_answer`. Use `transfer_cancel` or `transfer_retry` for outgoing transfers.
+- `devices_list` lists peers, groups, progress and offers. Select one device with `send_files`, `send_text`, `send_link` or `send_clipboard`. Archive folders as ZIP files before sending. Respond once with `receive_answer`. Use `transfer_cancel` or `transfer_retry` for outgoing transfers.
 - Use `group_create` to associate protocol endpoints. Select an individual endpoint to send. `stage_files` adds files to Home. Use `wifi_list` and `wifi_saved` to inspect and connect saved networks.
 - With the race plugin installed, use `race_status`, `race_protocol` and `race_action` to prepare a run. `race_result` submits a score by run ID. Profile sharing is a separate choice in the plugin.
 - Use `history_query` for anonymous diagnostics. For names and paths use `history_list`, then `history_item` to locate, copy or remove a record. Removing a record keeps the files.

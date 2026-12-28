@@ -413,6 +413,9 @@ impl HardwareBackend for WindowsHardwareBackend {
     fn has_gateway(&self, id: Uuid) -> bool {
         tap_net::station_tap_has_ipv4_gateway(id)
     }
+    fn captive_portal(&self, id: Uuid) -> bool {
+        crate::network_category::captive_portal(id)
+    }
     fn ping(&self, id: Uuid) -> Gateway {
         let Some((src, dst)) = tap_net::station_tap_find(Some(id)).and_then(|a| a.pair()) else {
             return Gateway::Missing;

@@ -30,7 +30,7 @@ args = ["--stdio"]
 
 可以让助手“列出附近的手机，告诉我每台用的协议”“把剪贴板发给刚才那台手机”“查昨天收到的照片并打开所在文件夹”。第一次连接先调用 `overview`。
 
-- `devices_list` 返回设备、分组、进度和接收请求；`send_files`、`send_text`、`send_link`、`send_clipboard` 选择具体设备发送，`receive_answer` 只处理本次请求。用 `transfer_cancel` 取消发送，`transfer_retry` 重新选择设备。
+- `devices_list` 返回设备、分组、进度和接收请求；`send_files`、`send_text`、`send_link`、`send_clipboard` 选择具体设备发送，`receive_answer` 只处理本次请求。发送文件夹时，请先打包成 ZIP 文件。用 `transfer_cancel` 取消发送，`transfer_retry` 重新选择设备。
 - `group_create` 将同一台设备的不同协议入口归组；发送仍需指定具体入口。`stage_files` 只在主页添加文件。使用 `wifi_list`、`wifi_saved` 查看和连接已保存网络。
 - 安装竞速插件后，`race_status` 查看可用协议，`race_protocol` 选择协议，`race_action` 生成文件或选择方向。`race_result` 按本轮 ID 提交成绩，配置分享在插件里单独选择。
 - `history_query` 用于匿名排查。需要名称和路径时改用 `history_list`，然后用 `history_item` 定位、复制或移除一条记录。移除记录不会删除文件。

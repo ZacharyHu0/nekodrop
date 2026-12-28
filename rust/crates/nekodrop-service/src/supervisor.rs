@@ -137,6 +137,7 @@ pub trait HardwareBackend: Send + Sync {
     fn release(&self, id: Uuid) -> Result<()>;
     fn has_gateway(&self, id: Uuid) -> bool;
     fn ping(&self, id: Uuid) -> Gateway;
+    fn captive_portal(&self, _id: Uuid) -> bool { false }
     fn dns(&self, id: Uuid, joined: Instant);
     fn radio(&self, launch: RadioLaunch, generation: u64) -> Result<()>;
     fn awdl(
@@ -201,11 +202,14 @@ struct SupervisorRuntime {
     commands: VecDeque<String>,
     known: KnownNetworks,
     net: Option<WlanNetwork>,
+    // Current Windows association only; never placed in KnownNetworks or sent to the UI.
+    enterprise: Option<WlanNetwork>,
     manual: bool,
     user_off: bool,
     station: bool,
     confirmed: bool,
     joined: Option<Instant>,
+    portal_join: Option<(Uuid, Instant)>,
     probe: Option<Instant>,
     gateway: Option<std::net::Ipv4Addr>,
     answered: HashSet<std::net::Ipv4Addr>,
@@ -275,11 +279,13 @@ impl SupervisorRuntime {
             commands: VecDeque::new(),
             known,
             net: None,
+            enterprise: None,
             manual: false,
             user_off: false,
             station: false,
             confirmed: false,
             joined: None,
+            portal_join: None,
             probe: None,
             gateway: None,
             answered: HashSet::new(),
@@ -620,7 +626,7 @@ impl SupervisorInner {
         let known = self.rt.known.all().iter().map(|k| {
             json!({"ssid": k.ssid, "auto": k.auto_connect, "hidden": k.hidden})
         }).collect::<Vec<_>>();
-        json!({
+        let mut state = json!({
             "event": events::STATE,
             "radio": self.state.as_str(),
             "mode": self.config.mode.as_wire_str(),
@@ -661,7 +667,14 @@ impl SupervisorInner {
             "concurrentSupported": self.active_profile.is_none() || self.caps.supports_concurrent_wifi,
             "networks": self.networks(),
             "known": known,
-        })
+        });
+        if self.rt.station && self.wifi == "connected" && self.rt.portal_join.is_some()
+            && self.rt.portal_join == self.config.station_tap_id.zip(self.rt.joined)
+        {
+            // Matches the existing manual "Open sign-in" action. No auto-open.
+            state["portalUrl"] = json!("http://www.msftconnecttest.com/redirect");
+        }
+        state
     }
 }
 
@@ -1183,7 +1196,12 @@ impl Supervisor {
             }
             "wifi-scan" => s.scan(ssid, false, now),
             "wifi-connect" => {
-                let request = json!({"ssid":ssid,"password":cmd["password"],"auto":cmd["auto"],"hidden":cmd["hidden"]});
+                let request = json!({
+                    "ssid":ssid, "password":cmd["password"], "auto":cmd["auto"],
+                    "hidden":cmd["hidden"], "wapi":cmd["wapi"].as_bool(),
+                    "wapiCert":cmd["wapiCert"].as_bool(),
+                    "enterprise":cmd["enterprise"].as_bool()
+                });
                 let why = s.connect(&request, None, now);
                 replies.push(json!({"event":"wifi-connect","ssid":cmd["ssid"],"error":why}))
             }
@@ -1200,6 +1218,9 @@ impl Supervisor {
             }
             "wifi-forget" => {
                 s.rt.known.forget(ssid);
+                if s.rt.enterprise.as_ref().is_some_and(|n| n.ssid == ssid) {
+                    s.rt.enterprise = None;
+                }
                 if s.ssid == ssid
                     || s.rt
                         .pending_join

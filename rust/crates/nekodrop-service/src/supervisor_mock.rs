@@ -23,6 +23,7 @@ struct Sim {
     current: Option<WlanNetwork>,
     silent: bool,
     no_gateway: bool,
+    portal_tap: Option<Uuid>,
     restore_fail: bool,
     fail_proxy: bool,
     proxy_changes_owner_on_failure: bool,
@@ -278,6 +279,9 @@ impl HardwareBackend for MockHardwareBackend {
     fn has_gateway(&self, _: Uuid) -> bool {
         self.record("gateway");
         !self.state().no_gateway
+    }
+    fn captive_portal(&self, id: Uuid) -> bool {
+        self.state().portal_tap == Some(id)
     }
     fn ping(&self, _: Uuid) -> Gateway {
         self.record("ping");
@@ -1335,6 +1339,104 @@ fn retry_and_cancel() {
     s.tick(t);
     assert!(!h.state().ops.contains(&"proxy".into()));
 }
+#[test]
+fn wlan_enterprise_rejoin_uses_only_the_inherited_session() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    let xml = "<WLANProfile><SSID><name>Campus</name></SSID><authentication>WPA2</authentication>
+        <useOneX>true</useOneX><OneX><authMode>machine</authMode><EAPConfig>
+        <EapHostConfig><EapMethod><Type>13</Type></EapMethod>
+        <Config><ServerValidation><ServerNames>radius.example</ServerNames>
+        <TrustedRootCA>0011223344556677889900112233445566778899</TrustedRootCA>
+        </ServerValidation></Config></EapHostConfig></EAPConfig></OneX></WLANProfile>";
+    h.state().current = Some(WlanNetwork {
+        ssid: "Campus".into(), bssid: "10:00:00:00:00:03".into(), channel: 36,
+        security: "WPA2-Enterprise".into(),
+        eap_profile: Some(crate::wlan::enterprise_eap(xml, "Campus", 6, None).unwrap()),
+        ..Default::default()
+    });
+    boot(&s, &h, t);
+    h.line(r#"{"event":"bss","ssid":"Campus","channel":36,"dbm":-40,"security":"wpa2-psk","bssid":"10:00:00:00:00:01"}"#);
+    h.line(r#"{"event":"bss","ssid":"Campus","channel":44,"dbm":-62,"security":"802.1x","bssid":"10:00:00:00:00:02"}"#);
+    h.line(r#"{"event":"scan","state":"done"}"#);
+    s.tick(t);
+    assert_eq!(s.snapshot()["networks"][0]["security"], "802.1x");
+    assert!(!s.snapshot().to_string().contains("radius.example"));
+    // A personal network with the campus name must not trigger an
+    // unbounded rescan or accept enterprise credentials.
+    let enterprise_ap = {
+        let mut state = s.lock();
+        let index = state.rt.scan.iter().position(|a| a.security == "802.1x").unwrap();
+        state.rt.scan.remove(index)
+    };
+    let implicit = json!({"do":"wifi-connect","ssid":"Campus"});
+    assert_eq!(s.dispatch(1, &implicit, t)[0]["error"], "no compatible access point for this network");
+    assert!(s.lock().rt.pending_join.is_none());
+    s.lock().rt.scan.push(enterprise_ap);
+    let mut join = json!({"do":"wifi-connect","ssid":"Campus","enterprise":true,"wapi":false});
+    join["password"] = json!("x".repeat(8));
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "unsupported-network:enterprise");
+    join["password"] = Value::Null;
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "");
+    {
+        let state = s.lock();
+        let net = state.rt.net.as_ref().unwrap();
+        assert_eq!(net.channel, 44);
+        assert!(net.eap_profile.is_some() && net.passphrase.is_none());
+        assert!(state.rt.known.find("Campus").is_none());
+    }
+    s.dispatch(1, &json!({"do":"wifi-forget","ssid":"Campus"}), t);
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "unsupported-network:enterprise");
+}
+
+#[test]
+fn wapi_cert_explicit_join_does_not_save_a_password_or_select_a_wpa_twin() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    h.line(r#"{"event":"scan","state":"done"}"#);
+    s.tick(t);
+    {
+        let mut state = s.lock();
+        state.rt.scan = vec![
+            WifiAp::new("Office", "10:00:00:00:00:01", 36, -40, "wpa2-psk"),
+            WifiAp::new("Office", "10:00:00:00:00:02", 44, -62, "wapi-cert"),
+        ];
+        state.rt.scan_at = Some(t);
+    }
+    assert_eq!(s.snapshot()["networks"][0]["security"], "wapi-cert");
+    let mut join = json!({"do":"wifi-connect","ssid":"Office","wapiCert":true,"wapi":false});
+    join["password"] = json!("x".repeat(8));
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "unsupported-network:wapi");
+    join["password"] = Value::Null;
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "");
+    let state = s.lock();
+    let n = state.rt.net.as_ref().unwrap();
+    assert_eq!(n.security, "wapi-cert");
+    assert_eq!(n.channel, 44);
+    assert!(!n.open && n.passphrase.is_none() && n.psk_hex.is_none());
+    assert!(state.rt.known.find("Office").is_none());
+}
+
+#[test]
+fn wapi_pin_survives_dispatch_scan_and_faster_wpa_lookalike() {
+    for wapi in [false, true] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+        boot(&s, &h, t);
+        // Finish the boot scan before the user asks for a fresh result.
+        h.line(r#"{"event":"scan","state":"done"}"#);
+        s.tick(t);
+        let join = json!({"do":"wifi-connect","ssid":"Office","password":"x".repeat(8),"wapi":wapi});
+        assert_eq!(s.dispatch(1, &join, t)[0]["error"], "");
+        h.line(r#"{"event":"bss","ssid":"Office","channel":36,"dbm":-40,"security":"wpa2-psk","bssid":"10:00:00:00:00:01"}"#);
+        h.line(r#"{"event":"bss","ssid":"Office","channel":44,"dbm":-60,"security":"wapi-psk","bssid":"10:00:00:00:00:02"}"#);
+        h.line(r#"{"event":"scan","state":"done"}"#);
+        s.tick(t);
+        let state = s.lock();
+        let net = state.rt.net.as_ref().unwrap();
+        assert_eq!(net.security, if wapi { "wapi-psk" } else { "wpa2-psk" });
+        assert_eq!(state.rt.known.find("Office").unwrap().is_wapi(), wapi);
+    }
+}
+
 #[cfg_attr(test, test)]
 fn manual_join() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
@@ -2613,6 +2715,35 @@ pub fn selftest() {
     rtl_fragmented_dma();
     retry_and_cancel();
     control_contract()
+}
+
+#[test]
+fn wlan_captive_portal_follows_only_the_active_station_join() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    h.state().current = Some(WlanNetwork {
+        ssid: "Guest".into(), bssid: "02:11:22:33:44:55".into(),
+        security: "open".into(), open: true, channel: 36, ..Default::default()
+    });
+    boot(&s, &h, t);
+    h.line("event: wifi connected");
+    s.tick(t + sec(1));
+    let id = s.lock().config.station_tap_id.unwrap();
+    h.state().portal_tap = Some(Uuid::new_v4());
+    s.probe(t + sec(22));
+    assert!(s.snapshot()["portalUrl"].is_null());
+    h.state().portal_tap = Some(id);
+    h.state().silent = true;
+    s.probe(t + sec(38));
+    assert_eq!(s.snapshot()["portalUrl"], "http://www.msftconnecttest.com/redirect");
+    h.state().portal_tap = None;
+    s.probe(t + sec(54));
+    assert!(s.snapshot()["portalUrl"].is_null());
+    h.state().portal_tap = Some(id);
+    s.probe(t + sec(70));
+    assert!(s.snapshot()["portalUrl"].is_string());
+    s.lock().wifi_state("failed", "", false, t + sec(71));
+    s.lock().wifi_state("connected", "", false, t + sec(72));
+    assert!(s.snapshot()["portalUrl"].is_null());
 }
 
 #[test]

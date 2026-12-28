@@ -23,7 +23,9 @@ fn auto_accept_offer(protocol: &str, msg: &Value, mode: &str, remembered: bool) 
     // only when the user also selected AutoAcceptMode == "everyone".
     let public_xiaomi = protocol == "xiaomi-lyra" && msg["public"] == true;
     let waits = msg["waits"] != false;
-    if protocol == "localsend" || public_xiaomi {
+    // Huawei offers have no authenticated contact identity. Only the
+    // explicit Everyone policy permits unattended acceptance.
+    if matches!(family(protocol), "localsend" | "huawei") || public_xiaomi {
         mode == "everyone"
     } else {
         (protocol == "airdrop" || trusted)
@@ -1488,6 +1490,20 @@ impl Transfers {
 #[cfg(test)]
 mod transfer_parity {
     use super::*;
+
+    #[test]
+    fn huawei_auto_accept_requires_everyone() {
+        let offer = json!({"waits": true, "contact": false});
+        for protocol in ["huaweishare", "huawei"] {
+            assert!(auto_accept_offer(protocol, &offer, "everyone", false));
+            for mode in ["off", "contacts", ""] {
+                assert!(!auto_accept_offer(protocol, &offer, mode, false));
+                let flags = json!({"waits": true, "contact": true, "trusted": true});
+                assert!(!auto_accept_offer(protocol, &flags, mode, true));
+            }
+        }
+        assert!(!auto_accept_offer("unknown", &offer, "everyone", false));
+    }
 
     #[test]
     fn public_xiaomi_only_auto_accepts_in_everyone_mode() {

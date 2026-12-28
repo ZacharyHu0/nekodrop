@@ -122,6 +122,9 @@ impl Supervisor {
                 if let Some(net) = &data.current {
                     s.rt.windows_ssid = net.ssid.clone()
                 }
+                s.rt.enterprise = data.current.as_ref()
+                    .filter(|net| concurrent && net.eap_profile.is_some())
+                    .cloned();
                 if concurrent {
                     s.rt.known.import_profiles(data.saved);
                     if let Some(net) = data.current.as_ref().filter(|_| s.rt.user_off || s.rt.manual) {
@@ -138,6 +141,11 @@ impl Supervisor {
                             s.config
                                 .unsupported_networks
                                 .retain(|_, v| v.seen_utc > expired);
+                            if s.config.unsupported_networks.get(&net.ssid)
+                                .is_some_and(|v| crate::wlan::retry_profile(&net, &v.reason))
+                            {
+                                s.config.unsupported_networks.remove(&net.ssid);
+                            }
                             if let Some(reason) =
                                 s.config.unsupported_networks.get(&net.ssid).map(|b| b.reason.clone())
                             {
@@ -154,22 +162,36 @@ impl Supervisor {
                                 self.save(&s);
                                 return Ok(());
                             }
-                            s.rt.known.remember(
-                                &net.ssid,
-                                net.passphrase.clone(),
-                                net.psk_hex.clone(),
-                                net.open,
-                                None,
-                                true,
-                                None,
-                            );
+                            if net.security == "wapi-psk" {
+                                s.rt.known.remember_family(
+                                    &net.ssid, net.passphrase.clone(), net.psk_hex.clone(),
+                                    false, None, true, None, true,
+                                );
+                            } else if net.security != "wapi-cert" && net.eap_profile.is_none() && net.wep.is_none()
+                                && matches!(net.windows_wpa, None | Some(crate::wlan::WindowsWpa::RsnCcmp))
+                            {
+                                s.rt.known.remember(
+                                    &net.ssid,
+                                    net.passphrase.clone(),
+                                    net.psk_hex.clone(),
+                                    net.open,
+                                    None,
+                                    true,
+                                    None,
+                                );
+                            }
                             s.learn_category(&net, windows_private);
                             if !s.caps.station_on_24ghz && net.channel <= 14 {
                                 s.note(format!(
                                     "Wi-Fi: Windows is on 2.4 GHz (channel {}); scanning for a 5 GHz AP",
                                     net.channel
                                 ));
-                                s.rt.pending_join = Some(json!({"ssid":net.ssid,"inherited":true}));
+                                s.rt.pending_join = Some(json!({
+                                    "ssid": net.ssid, "inherited": true,
+                                    "wapi": net.security == "wapi-psk",
+                                    "wapiCert": net.security == "wapi-cert",
+                                    "enterprise": net.eap_profile.is_some(),
+                                }));
                                 s.rt.pending_scan = Some(net.ssid)
                             } else {
                                 s.rt.net = Some(net)

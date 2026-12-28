@@ -6,6 +6,28 @@
 
 ---
 
+## v3.8.3 (Preview / 预览版)
+
+### 中文
+
+- 同时联网新增 WPA3-SAE H2E（组 19）、GCMP-128/256 和 WAPI。WPA2/WPA3 混合网络在有密码且支持管理帧保护时优先使用 SAE。Wi-Fi 页面支持 WAPI-PSK 和预置了[机器证书](https://github.com/zheznanohana/nekodrop/blob/main/docs/WAPI.zh-CN.md)的 WAPI-CERT。
+- 企业网先在 Windows 中连接，再切换到同时模式。支持 WPA2/WPA3 企业认证的 EAP-TLS、PEAP-MSCHAPv2 和 TTLS，沿用指定服务器名和受信任根证书的非交互式配置。192 位套件使用 EAP-TLS。
+- 支持继承 Windows 当前连接的静态 WEP、WPA 和 TKIP 配置，TKIP 需要 Intel IWX 固件支持。网页登录网络可从 Wi-Fi 页打开登录页。[网络兼容表](https://github.com/zheznanohana/nekodrop/wiki/Modes-Concurrent-vs-On-Demand)。
+- 修复取消固定信道后自动选频未恢复的问题，改进 MT7921 初始化（[#829](https://github.com/zheznanohana/nekodrop/pull/829)、[#826](https://github.com/zheznanohana/nekodrop/pull/826)）。
+- 调整 AirDrop 引擎和插件输出的读取方式，处理启动闪退反馈（[#822](https://github.com/zheznanohana/nekodrop/issues/822)）。自动接收选择「所有人」时，华为分享也会自动接收（[#827](https://github.com/zheznanohana/nekodrop/issues/827)）。
+- MCP 发送前检查所选文件，遇到文件夹时提示先打包成 ZIP（[#830](https://github.com/zheznanohana/nekodrop/pull/830)）。
+
+### English
+
+- Concurrent mode adds SAE H2E (group 19), GCMP-128/256 and WAPI. Mixed WPA2/WPA3 networks prefer SAE with a passphrase and protected management frames. The network picker supports WAPI-PSK and WAPI-CERT with a provisioned machine profile.
+- Connect to enterprise Wi-Fi in Windows first, then switch to Concurrent. EAP-TLS, PEAP-MSCHAPv2 and TTLS use non-interactive Windows profiles with a server name and trusted root. WPA3-Enterprise 192-bit mode uses EAP-TLS.
+- Static WEP, WPA and TKIP settings come from the current Windows connection. TKIP requires compatible Intel IWX firmware. Open captive portal sign-in from the Wi-Fi view. See [network compatibility](https://github.com/zheznanohana/nekodrop/wiki/Modes-Concurrent-vs-On-Demand-en).
+- Restore automatic channel selection after unpinning and improve MT7921 initialization (#829, #826).
+- Change how AirDrop and plugin output is read to address startup crashes (#822). Huawei Share now honors automatic acceptance for Everyone (#827).
+- MCP checks file selections before sending and prompts you to archive folders as ZIP files (#830).
+
+---
+
 ## v3.8.2 (Preview / 预览版)
 
 ### 中文
