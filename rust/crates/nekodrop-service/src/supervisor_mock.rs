@@ -1217,6 +1217,9 @@ fn wapi_pin_survives_dispatch_scan_and_faster_wpa_lookalike() {
     for wapi in [false, true] {
         let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
         boot(&s, &h, t);
+        // Finish the boot scan before the user asks for a fresh result.
+        h.line(r#"{"event":"scan","state":"done"}"#);
+        s.tick(t);
         let join = json!({"do":"wifi-connect","ssid":"Office","password":"fixture-password","wapi":wapi});
         assert_eq!(s.dispatch(1, &join, t)[0]["error"], "");
         h.line(r#"{"event":"bss","ssid":"Office","channel":36,"dbm":-40,"security":"wpa2-psk","bssid":"10:00:00:00:00:01"}"#);

@@ -405,6 +405,50 @@ void test_tls_provider() {
   </EapHostConfig>)xml";
   assert(sta_eap::profile_method(xml) == 13);
   std::puts("Windows EAPHost converted the TLS fixture");
+
+  const std::string host = R"xml(<EapHostConfig xmlns="http://www.microsoft.com/provisioning/EapHostConfig"
+    xmlns:m="http://www.microsoft.com/provisioning/EapCommon"
+    xmlns:b="http://www.microsoft.com/provisioning/BaseEapConnectionPropertiesV1"
+    xmlns:p="http://www.microsoft.com/provisioning/MsPeapConnectionPropertiesV1"
+    xmlns:v="http://www.microsoft.com/provisioning/MsChapV2ConnectionPropertiesV1">)xml";
+  const std::string inner = R"xml(<b:Eap><b:Type>26</b:Type><v:EapType>
+    <v:UseWinLogonCredentials>true</v:UseWinLogonCredentials>
+    </v:EapType></b:Eap>)xml";
+  auto peap = host + R"xml(
+    <EapMethod><m:Type>25</m:Type><m:AuthorId>0</m:AuthorId></EapMethod>
+    <Config><b:Eap><b:Type>25</b:Type><p:EapType>
+      <p:ServerValidation>
+        <p:DisableUserPromptForServerValidation>true</p:DisableUserPromptForServerValidation>
+        <p:ServerNames>radius.example</p:ServerNames>
+        <p:TrustedRootCA>0011223344556677889900112233445566778899</p:TrustedRootCA>
+      </p:ServerValidation>
+      <p:FastReconnect>true</p:FastReconnect>
+      <p:InnerEapOptional>false</p:InnerEapOptional>)xml" + inner + R"xml(
+      <p:EnableQuarantineChecks>false</p:EnableQuarantineChecks>
+      <p:RequireCryptoBinding>true</p:RequireCryptoBinding>
+      <p:PeapExtensions/>
+    </p:EapType></b:Eap></Config>
+  </EapHostConfig>)xml";
+  assert(sta_eap::profile_method(peap) == 25);
+  std::puts("Windows EAPHost converted the PEAP-MSCHAPv2 fixture");
+
+  auto ttls = host + R"xml(
+    <EapMethod><m:Type>21</m:Type><m:AuthorId>311</m:AuthorId></EapMethod>
+    <Config><EapTtls xmlns="http://www.microsoft.com/provisioning/EapTtlsConnectionPropertiesV1">
+      <ServerValidation>
+        <ServerNames>radius.example</ServerNames>
+        <TrustedRootCAHash>00 11 22 33 44 55 66 77 88 99 00 11 22 33 44 55 66 77 88 99</TrustedRootCAHash>
+        <DisablePrompt>true</DisablePrompt>
+      </ServerValidation>
+      <Phase2Authentication>)xml" + host + R"xml(
+        <EapMethod><m:Type>26</m:Type><m:AuthorId>0</m:AuthorId></EapMethod>
+        <Config>)xml" + inner + R"xml(</Config></EapHostConfig>
+      </Phase2Authentication>
+      <Phase1Identity><IdentityPrivacy>true</IdentityPrivacy><AnonymousIdentity>anonymous</AnonymousIdentity></Phase1Identity>
+    </EapTtls></Config>
+  </EapHostConfig>)xml";
+  assert(sta_eap::profile_method(ttls) == 21);
+  std::puts("Windows EAPHost converted the TTLS fixture");
 }
 
 void test_enterprise_peer() {
