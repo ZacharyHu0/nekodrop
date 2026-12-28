@@ -28,7 +28,8 @@ impl SupervisorInner {
                 .or_else(|| selection::for_name(&aps, profile.as_ref(), None))
                 .or_else(|| aps.iter().max_by_key(|a| a.dbm))
                 .unwrap();
-            let known = self.rt.known.find(&row.ssid);
+            let known = self.rt.known.find(&row.ssid)
+                .filter(|k| k.is_wapi() == (ap.security == "wapi-psk"));
             selected.push((ap.dbm,json!({"ssid":ap.ssid,"bssid":ap.bssid,"channel":ap.channel,"dbm":ap.dbm,"security":ap.security,"saved":known.is_some_and(|e|e.has_key()),"auto":known.is_some_and(|e|e.auto_connect),"connected":self.ssid==ap.ssid&&self.wifi=="connected"})))
         }
         selected.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -82,19 +83,22 @@ impl SupervisorInner {
         let known = self.rt.known.find(ssid);
         let hidden = cmd["hidden"] == true || known.is_some_and(|k| k.hidden);
         let auto = automatic.is_some();
+        let pinned = cmd["wapi"].as_bool();
         let aps: Vec<_> = self
             .rt
             .scan
             .iter()
             .filter(|ap| {
                 ap.ssid == ssid
+                    && pinned.is_none_or(|wapi| wapi == (ap.security == "wapi-psk"))
                     && (cmd["retry"] != true
                         || !selection::is_cooling_down(self.rt.failed.get(&ap.key()).copied(), now))
             })
             .cloned()
             .collect();
         let target = automatic.or_else(|| selection::for_name(&aps, profile.as_ref(), pw).cloned());
-        if target.is_none() && !aps.is_empty() {
+        if target.is_none() && (!aps.is_empty()
+            || (pinned.is_some() && self.rt.scan.iter().any(|a| a.ssid == ssid))) {
             return "no compatible access point for this network";
         }
         if target.is_none()
@@ -108,7 +112,11 @@ impl SupervisorInner {
             if self.scanning && !hidden {
                 return "still scanning; try again in a moment";
             }
-            self.rt.pending_join = Some(cmd.clone());
+            let mut pending = cmd.clone();
+            if let Some(ap) = target.as_ref() {
+                pending["wapi"] = json!(ap.security == "wapi-psk");
+            }
+            self.rt.pending_join = Some(pending);
             if !self.scanning {
                 self.scan(ssid, false, now)
             }
@@ -124,20 +132,23 @@ impl SupervisorInner {
             };
         }
         let open = selection::is_open(&security);
+        let wapi = security == "wapi-psk";
         let (mut pass, mut psk) = (None, None);
         if !open {
             if let Some(p) = pw {
                 if p.len() == 64 && p.bytes().all(|v| v.is_ascii_hexdigit()) {
                     psk = Some(p.to_owned())
+                } else if wapi && !(8..=63).contains(&p.len()) {
+                    return "WAPI needs 8 to 63 bytes or a 64-digit hexadecimal key";
                 } else if (8..=63).contains(&p.encode_utf16().count()) {
                     pass = Some(p.to_owned())
                 } else {
                     return "the password must be 8 to 63 characters";
                 }
-            } else if let Some(k) = known.filter(|k| k.passphrase.is_some() || k.psk_hex.is_some())
-            {
-                pass = k.passphrase.clone();
-                psk = k.psk_hex.clone()
+            } else if let Some(k) = known.filter(|k| k.is_wapi() == wapi && !k.open && k.has_key()) {
+                let (saved_pass, saved_psk) = k.credentials();
+                pass = saved_pass.map(str::to_owned);
+                psk = saved_psk.map(str::to_owned)
             } else {
                 return "password needed";
             }
@@ -150,13 +161,14 @@ impl SupervisorInner {
             && self.rt.net.as_ref().is_some_and(|n| {
                 n.ssid == ssid
                     && n.bssid.eq_ignore_ascii_case(&ap.bssid)
+                    && (n.security == "wapi-psk") == wapi
                     && n.passphrase == pass
                     && n.psk_hex == psk
                     && n.open == open
             })
         {
             if !auto {
-                self.rt.known.remember(
+                self.rt.known.remember_family(
                     ssid,
                     pass,
                     psk,
@@ -164,6 +176,7 @@ impl SupervisorInner {
                     cmd["auto"].as_bool(),
                     true,
                     hidden.then_some(true),
+                    wapi,
                 );
                 self.rt.manual = true;
                 self.rt.confirmed = false
@@ -171,7 +184,7 @@ impl SupervisorInner {
             return "";
         }
         if !auto {
-            self.rt.known.remember(
+            self.rt.known.remember_family(
                 ssid,
                 pass.clone(),
                 psk.clone(),
@@ -179,6 +192,7 @@ impl SupervisorInner {
                 cmd["auto"].as_bool(),
                 true,
                 hidden.then_some(true),
+                wapi,
             )
         }
         self.rt.net = Some(WlanNetwork {
