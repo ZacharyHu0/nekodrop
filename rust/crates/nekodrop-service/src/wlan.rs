@@ -330,9 +330,37 @@ fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<EapProfile> {
     enterprise_eap(xml, ssid, auth, None)
 }
 
+// Check only for a provisioned policy. The radio validates the exact certificate
+// pins before using the machine key. Treat inaccessible policies as unavailable,
+// not as permission to fall back to a shared password on a mixed AP.
+pub fn wapi_method<'a>(security: &'a str, ssid: &str, bssid: &str) -> &'a str {
+    use windows_sys::Win32::System::Registry::*;
+    if !matches!(security, "wapi-cert" | "wapi-mixed") {
+        return security;
+    }
+    let mac = bssid.replace([':', '-'], "");
+    if mac.len() != 12 || !mac.bytes().all(|b| b.is_ascii_hexdigit()) || !(1..=32).contains(&ssid.len()) {
+        return "wapi-unsupported";
+    }
+    let path = format!(r"SOFTWARE\nekodrop\WAPI\{}\{}", hex::encode_upper(ssid), mac.to_ascii_uppercase());
+    let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let mut key = std::ptr::null_mut();
+    let result = unsafe {
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_QUERY_VALUE | KEY_WOW64_64KEY, &mut key)
+    };
+    match result {
+        0 => {
+            unsafe { RegCloseKey(key); }
+            "wapi-cert"
+        }
+        2 | 3 if security == "wapi-mixed" => "wapi-psk",
+        _ => "wapi-unsupported",
+    }
+}
+
 /// Preflight only. A shared key lets the radio check the AP for CCMP or GCMP.
 pub fn unjoinable(n: &WlanNetwork) -> Option<&'static str> {
-    if n.wep.is_some() || n.open || n.passphrase.is_some() || n.psk_hex.is_some() || n.eap_profile.is_some() {
+    if n.security == "wapi-cert" || n.wep.is_some() || n.open || n.passphrase.is_some() || n.psk_hex.is_some() || n.eap_profile.is_some() {
         return None;
     }
     Some(match n.security.as_str() {
@@ -381,6 +409,14 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
     let ba = accel as u8;
     let mut text=format!("ssid={}\r\nbssid={}\r\nchannel={}\r\ntap={tap}\r\nba={ba}\r\ntap_writers={ba}\r\nhe={}\r\n",n.ssid,n.bssid,n.channel,he as u8);
     match n.security.as_str() {
+        "wapi-cert" => {
+            if n.open || n.wep.is_some() || n.windows_wpa.is_some() || n.eap_profile.is_some()
+                || n.windows_gcmp256 || n.passphrase.is_some() || n.psk_hex.is_some()
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            text.push_str("require_wapi=1\r\nwapi_cert=1\r\n");
+        }
         "wapi-psk" => {
             if n.open || n.wep.is_some() || n.windows_wpa.is_some() || n.eap_profile.is_some()
                 || n.windows_gcmp256 || n.passphrase.is_some() == n.psk_hex.is_some()
@@ -449,7 +485,7 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
         text += "open=1\r\n"
     } else if let Some(k) = &n.psk_hex {
         text += &format!("psk={k}\r\n")
-    } else {
+    } else if n.security != "wapi-cert" {
         text += &format!("passphrase={pass}\r\n")
     }
     Ok(text)
@@ -1307,6 +1343,14 @@ pub fn selftest() {
         assert_eq!(text.contains("open=1"), open);
         assert_eq!(text.contains("passphrase="), !open);
     }
+    let mut cert = WlanNetwork { security: "wapi-cert".into(), ..station.clone() };
+    assert!(sta_text(&cert, "tap", false, false, "").is_err());
+    cert.passphrase = None;
+    assert_eq!(unjoinable(&cert), None);
+    let text = sta_text(&cert, "tap", false, false, "").unwrap();
+    assert!(text.contains("require_wapi=1\r\nwapi_cert=1\r\n"));
+    assert!(!text.contains("passphrase=") && !text.contains("open=") && !text.contains("psk="));
+    assert_eq!(wapi_method("wapi-mixed", "a", "invalid"), "wapi-unsupported");
     let mixed = WlanNetwork { windows_gcmp256: true, ..station.clone() };
     assert_eq!(unjoinable(&mixed), None);
     assert!(sta_text(&mixed, "tap", false, false, "").unwrap().contains("windows_gcmp256=1\r\n"));

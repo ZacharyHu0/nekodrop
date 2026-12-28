@@ -17,12 +17,13 @@ fn bss(v: &Value) -> Option<WifiAp> {
         Some(String::from_utf8_lossy(&hex::decode(v["ssid_hex"].as_str()?).ok()?).into_owned())
     })?;
     let bssid = v["bssid"].as_str().filter(|v| !v.is_empty())?;
+    let method = crate::wlan::wapi_method(v["security"].as_str().unwrap_or(""), &ssid, bssid);
     Some(WifiAp::new(
         ssid,
         bssid,
         v["channel"].as_i64()?.try_into().ok()?,
         v["dbm"].as_i64()?.try_into().ok()?,
-        v["security"].as_str().unwrap_or(""),
+        method,
     ))
 }
 fn event(text: &str) -> Value {
