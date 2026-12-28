@@ -308,6 +308,8 @@ std::string bss_security(const uint8_t *ies, size_t len, uint16_t capability) {
   for (size_t i = 0; i + 2 <= len;) {
     const uint8_t id = ies[i], n = ies[i + 1];
     if (i + 2 + n > len) break;
+    if (id == 68)
+      return sta_wapi::offers_psk(ies + i, 2 + n) ? "wapi-psk" : "wapi-unsupported";
     if (id == 48 && n >= 8) {
       rsn = true;
       const uint8_t *r = ies + i + 2;

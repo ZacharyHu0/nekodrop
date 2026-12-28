@@ -69,6 +69,7 @@ add_library(radiocommon_sta STATIC
   src/wifi_sta.cpp
   src/sta_eap.cpp
   src/sta_wep.cpp
+  src/sta_wapi.cpp
   src/tap.cpp
   src/crypto.cpp
   src/wpa3.cpp
