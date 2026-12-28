@@ -666,7 +666,7 @@
   "wifi.unsupported.tkip": "このネットワークでは現在のアダプターで TKIP を使用できません",
   "wifi.unsupported.wep": "先に Windows でこの WEP または WPA ネットワークに接続してください",
   "wifi.unsupported.enterprise": "信頼できる 802.1X プロファイルで Windows から社内・学内ネットワークに接続してから、同時モードに切り替えてください。",
-  "wifi.unsupported.wapi": "このネットワークには利用可能な WAPI-PSK 認証がありません。",
+  "wifi.unsupported.wapi": "利用できる WAPI-PSK 認証または対応する WAPI-CERT プロファイルがありません。ネットワーク管理者にご相談ください。",
   "wifi.unsupported.fix": "。オンデマンドモードも利用できます。",
   "ls.on": "LocalSend(同じネットワーク)を有効にする",
   "ls.onHint": "同じWi-Fiまたはローカルネットワーク上のLocalSend(Android、iPhone、Mac、Windows、Linux)を実行する携帯電話やコンピュータから送信および受信します。",

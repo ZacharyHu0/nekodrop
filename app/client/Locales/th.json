@@ -734,7 +734,7 @@
   "wifi.unsupported.tkip": "อะแดปเตอร์นี้ใช้ TKIP กับเครือข่ายนี้ไม่ได้",
   "wifi.unsupported.wep": "ให้เชื่อมต่อเครือข่าย WEP หรือ WPA นี้ใน Windows ก่อน",
   "wifi.unsupported.enterprise": "เชื่อมต่อเครือข่ายองค์กรหรือสถานศึกษาใน Windows ด้วยโปรไฟล์ 802.1X ที่เชื่อถือได้ แล้วสลับไปใช้โหมดพร้อมกัน",
-  "wifi.unsupported.wapi": "เครือข่ายนี้ไม่มีการตรวจสอบสิทธิ์ WAPI-PSK ที่ใช้ได้",
+  "wifi.unsupported.wapi": "ไม่มีวิธี WAPI-PSK ที่ใช้ได้หรือโปรไฟล์ WAPI-CERT ที่ตรงกัน โปรดติดต่อผู้ดูแลเครือข่าย",
   "wifi.unsupported.fix": " หรือใช้โหมดตามต้องการ",
   "ls.on": "เปิดใช้ LocalSend (เครือข่ายเดียวกัน)",
   "ls.onHint": "รับส่งกับโทรศัพท์และคอมพิวเตอร์ที่ใช้ LocalSend (Android, iPhone, Mac, Windows, Linux) บน Wi-Fi หรือเครือข่ายภายในเดียวกัน ใช้พอร์ต TCP / UDP 53317",

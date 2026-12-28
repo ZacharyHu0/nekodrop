@@ -764,7 +764,7 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("wifi.unsupported.tkip", "此网卡无法使用该网络的 TKIP 加密", "This adapter cannot use TKIP on this network"),
     ("wifi.unsupported.wep", "请先在 Windows 中连接此 WEP 或 WPA 网络", "Connect to this WEP or WPA network in Windows first"),
     ("wifi.unsupported.enterprise", "请先在 Windows 中连接此企业网或校园网，再切换到同时模式。需使用受信任的 802.1X 配置。", "Connect to this enterprise or campus network in Windows before switching to Concurrent mode. A trusted 802.1X profile is required."),
-    ("wifi.unsupported.wapi", "此网络未提供可用的 WAPI-PSK 认证。", "This network does not offer a usable WAPI-PSK method."),
+    ("wifi.unsupported.wapi", "没有可用的 WAPI-PSK 认证或匹配的 WAPI-CERT 配置。请联系网络管理员。", "No usable WAPI-PSK method or matching WAPI-CERT profile. Ask your network administrator."),
     ("wifi.unsupported.fix", "。也可以使用按需模式。", ". You can also use On-Demand mode."),
     ("ls.on", "LocalSend", "Enable LocalSend (same network)"),
     ("ls.onHint", "与同一局域网内的 LocalSend 设备互传，使用 TCP / UDP 53317 端口。", "Send to and receive from phones and computers running LocalSend (Android, iPhone, Mac, Windows, Linux) on the same Wi-Fi or local network. Uses TCP / UDP port 53317."),

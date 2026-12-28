@@ -666,7 +666,7 @@
   "wifi.unsupported.tkip": "이 어댑터는 이 네트워크에서 TKIP를 사용할 수 없습니다",
   "wifi.unsupported.wep": "먼저 Windows에서 이 WEP 또는 WPA 네트워크에 연결하세요",
   "wifi.unsupported.enterprise": "Windows에서 신뢰할 수 있는 802.1X 프로필로 회사 또는 학교 네트워크에 연결한 뒤 동시 모드로 전환하세요.",
-  "wifi.unsupported.wapi": "이 네트워크에는 사용할 수 있는 WAPI-PSK 인증 방식이 없습니다.",
+  "wifi.unsupported.wapi": "사용할 수 있는 WAPI-PSK 인증 또는 일치하는 WAPI-CERT 프로필이 없습니다. 네트워크 관리자에게 문의하세요.",
   "wifi.unsupported.fix": ". 필요 시 모드를 사용할 수도 있습니다.",
   "ls.on": "LocalSend (동일한 네트워크를 활성화)",
   "ls.onHint": "동일한 Wi-Fi 또는 지역 네트워크에서 LocalSend (Android, iPhone, Mac, Windows, Linux)를 실행하는 전화 및 컴퓨터에서 전송 및 수신합니다.TCP / UDP 포트 53317을 사용합니다.",

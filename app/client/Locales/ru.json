@@ -731,7 +731,7 @@
   "wifi.unsupported.tkip": "Адаптер не может использовать TKIP в этой сети",
   "wifi.unsupported.wep": "Сначала подключитесь к сети WEP или WPA в Windows",
   "wifi.unsupported.enterprise": "Подключитесь к сети организации или учебного заведения в Windows с доверенным профилем 802.1X, затем включите одновременный режим.",
-  "wifi.unsupported.wapi": "В этой сети нет подходящего способа аутентификации WAPI-PSK.",
+  "wifi.unsupported.wapi": "Нет доступного способа WAPI-PSK или подходящего профиля WAPI-CERT. Обратитесь к администратору сети.",
   "wifi.unsupported.fix": ". Можно также использовать режим по требованию.",
   "ls.on": "Включить LocalSend (в одной сети)",
   "ls.onHint": "Отправляйте и принимайте файлы с телефонов и компьютеров с LocalSend (Android, iPhone, Mac, Windows, Linux) в одной сети Wi-Fi или локальной сети. Использует порт TCP / UDP 53317.",
