@@ -22,7 +22,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $tools.CMake --build build/common-ci --target radiocommon_selftest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./build/common-ci/radiocommon_selftest.exe
+          ./build/common-ci/radiocommon_selftest.exe --eap-provider
   service:
     runs-on: windows-2025
     env:
