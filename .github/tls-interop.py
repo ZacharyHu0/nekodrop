@@ -7,7 +7,7 @@ def handshake(ver, curve, crt, key):
     s.load_cert_chain(str(crt), str(key))
     for ctx in (s, c):
         ctx.minimum_version = ctx.maximum_version = ver
-        ctx.set_ciphers("ECDHE-ECDSA-AES256-GCM-SHA384")
+        ctx.set_ciphers("ECDHE-RSA-AES256-GCM-SHA384")
         ctx.set_ecdh_curve(curve)
     ci,co,si,so = [ssl.MemoryBIO() for _ in range(4)]
     cli = c.wrap_bio(ci,co,server_hostname="test.invalid")
@@ -33,7 +33,7 @@ def handshake(ver, curve, crt, key):
 with tempfile.TemporaryDirectory() as tmp:
     p = Path(tmp)
     key, crt = p/"ephemeral.key", p/"cert.pem"
-    subprocess.run(["openssl","req","-new","-x509","-newkey","ec","-pkeyopt","ec_paramgen_curve:secp384r1","-sha384","-nodes","-keyout",str(key),"-out",str(crt),"-days","1","-subj","/CN=test.invalid","-addext","subjectAltName=DNS:test.invalid","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,digitalSignature,keyCertSign"],check=True)
+    subprocess.run(["openssl","req","-new","-x509","-newkey","rsa:3072","-sha384","-nodes","-keyout",str(key),"-out",str(crt),"-days","1","-subj","/CN=test.invalid","-addext","subjectAltName=DNS:test.invalid","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,digitalSignature,keyCertSign"],check=True)
     for ver in (ssl.TLSVersion.TLSv1_2,ssl.TLSVersion.TLSv1_3):
         for curve in ("secp384r1","secp521r1"):
             path = p/"flight.bin"
