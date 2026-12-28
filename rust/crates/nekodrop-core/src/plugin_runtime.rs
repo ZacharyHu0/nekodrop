@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{broadcast, mpsc};
 
 /// Async JSON-Lines external worker runner matching `BridgeWorker.cs`.
@@ -33,8 +33,6 @@ impl BridgeWorker {
         let mut cmd = Command::new(program);
         cmd.args(args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
             .kill_on_drop(true);
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
@@ -47,20 +45,14 @@ impl BridgeWorker {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = cmd.spawn()?;
+        let (mut child, stdout, stderr) = crate::worker_output::spawn(cmd)?;
         let stdin = child
             .stdin
             .take()
             .ok_or_else(|| io::Error::other("child stdin unavailable"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("child stdout unavailable"))?;
 
         let (log_tx, logs) = mpsc::channel(256);
-        if let Some(stderr) = child.stderr.take() {
-            tokio::spawn(read_log(stderr, log_tx));
-        }
+        tokio::spawn(read_log(stderr, log_tx));
 
         let (tx, rx) = mpsc::channel(128);
         tokio::spawn(async move {
@@ -112,7 +104,7 @@ impl BridgeWorker {
 
 /// Always drains the pipe: a full one would block the worker. Lines are dropped
 /// while nobody keeps up.
-async fn read_log(stderr: ChildStderr, log: mpsc::Sender<String>) {
+async fn read_log(stderr: impl tokio::io::AsyncRead + Unpin, log: mpsc::Sender<String>) {
     let mut reader = BufReader::new(stderr);
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line).await.is_ok_and(|n| n > 0) {
