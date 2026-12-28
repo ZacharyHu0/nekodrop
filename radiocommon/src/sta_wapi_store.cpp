@@ -40,20 +40,12 @@ class Machine final : public Profile {
     if (!found.cert || found.cert->cbCertEncoded != client.der.size() ||
         std::memcmp(found.cert->pbCertEncoded, client.der.data(), client.der.size())) return false;
     SigningKey key;
-    DWORD spec = 0, n = 0;
+    DWORD spec = 0;
     constexpr DWORD flags = CRYPT_ACQUIRE_ONLY_NCRYPT_KEY_FLAG | CRYPT_ACQUIRE_SILENT_FLAG |
                             CRYPT_ACQUIRE_NO_HEALING;
     if (!CryptAcquireCertificatePrivateKey(found.cert, flags, nullptr, &key.handle, &spec, &key.owned)
         || spec != CERT_NCRYPT_KEY_SPEC) return false;
-    wchar_t curve[64]{};
-    if (NCryptGetProperty(key.handle, NCRYPT_ECC_CURVE_NAME_PROPERTY, reinterpret_cast<PBYTE>(curve),
-            sizeof(curve), &n, NCRYPT_SILENT_FLAG) != ERROR_SUCCESS ||
-        n != sizeof(BCRYPT_ECC_CURVE_EC192WAPI) ||
-        std::memcmp(curve, BCRYPT_ECC_CURVE_EC192WAPI, n)) return false;
-    uint8_t hash[32]{};
-    return crypto::sha256(body.data(), body.size(), hash) &&
-        NCryptSignHash(key.handle, nullptr, hash, sizeof(hash), sig.data(), DWORD(sig.size()),
-                       &n, NCRYPT_SILENT_FLAG) == ERROR_SUCCESS && n == sig.size();
+    return sign_wai(key.handle, body, sig);
   }
 };
 
@@ -73,6 +65,26 @@ bool load(const std::wstring &path, LPCWSTR name, Identity &id) {
   if (RegGetValueW(HKEY_LOCAL_MACHINE, path.c_str(), name, RRF_RT_REG_BINARY | RRF_SUBKEY_WOW6464KEY,
                    nullptr, id.der.data(), &n) != ERROR_SUCCESS || !n) return false;
   id.der.resize(n);
+  return decode_pinned(id);
+}
+} // namespace
+
+bool sign_wai(uintptr_t handle, const Bytes &body, Signature &sig) {
+  DWORD n = 0;
+  wchar_t curve[64]{};
+  if (NCryptGetProperty(handle, NCRYPT_ECC_CURVE_NAME_PROPERTY, reinterpret_cast<PBYTE>(curve),
+          sizeof(curve), &n, NCRYPT_SILENT_FLAG) != ERROR_SUCCESS ||
+      n != sizeof(BCRYPT_ECC_CURVE_EC192WAPI) ||
+      std::memcmp(curve, BCRYPT_ECC_CURVE_EC192WAPI, n)) return false;
+  uint8_t hash[32]{};
+  return crypto::sha256(body.data(), body.size(), hash) &&
+      NCryptSignHash(handle, nullptr, hash, sizeof(hash), sig.data(), DWORD(sig.size()),
+                     &n, NCRYPT_SILENT_FLAG) == ERROR_SUCCESS && n == sig.size();
+}
+
+bool decode_pinned(Identity &id) {
+  if (id.der.empty() || id.der.size() > 8192) return false;
+  const DWORD n = DWORD(id.der.size());
   Context ctx{CertCreateCertificateContext(X509_ASN_ENCODING, id.der.data(), n)};
   if (!ctx.cert || ctx.cert->cbCertEncoded != n || CertVerifyTimeValidity(nullptr, ctx.cert->pCertInfo)) return false;
   const auto &info = *ctx.cert->pCertInfo;
@@ -100,7 +112,6 @@ bool load(const std::wstring &path, LPCWSTR name, Identity &id) {
   while (len) id.id.push_back(sn.pbData[--len]);
   return id.id.size() <= 2048;
 }
-} // namespace
 
 std::unique_ptr<Profile> machine_profile(const std::string &ssid, const uint8_t ap[6]) {
   if (ssid.empty() || ssid.size() > 32) return {};

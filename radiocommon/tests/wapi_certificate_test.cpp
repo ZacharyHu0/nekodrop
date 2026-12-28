@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #undef NDEBUG
 #include <cassert>
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <windows.h>
 #include <bcrypt.h>
+#include <ncrypt.h>
 #include "sta_wapi.h"
 #include "crypto.h"
 
@@ -73,6 +75,73 @@ Bytes packet(uint8_t type, const Bytes &payload) {
   put(out, payload);
   return out;
 }
+// Only transient, unnamed KSP keys. No certificate store, network or registry.
+void provider_profile() {
+  NCRYPT_PROV_HANDLE provider{};
+  NCRYPT_KEY_HANDLE key{};
+  assert(NCryptOpenStorageProvider(&provider, MS_KEY_STORAGE_PROVIDER, 0) == ERROR_SUCCESS);
+  assert(NCryptCreatePersistedKey(provider, &key, NCRYPT_ECDSA_ALGORITHM, nullptr, 0, 0) == ERROR_SUCCESS);
+  wchar_t curve[] = BCRYPT_ECC_CURVE_EC192WAPI;
+  assert(NCryptSetProperty(key, NCRYPT_ECC_CURVE_NAME_PROPERTY, reinterpret_cast<PBYTE>(curve),
+                           sizeof(curve), 0) == ERROR_SUCCESS);
+  assert(NCryptFinalizeKey(key, NCRYPT_SILENT_FLAG) == ERROR_SUCCESS);
+  DWORD n = 0;
+  uint8_t blob[56]{};
+  assert(NCryptExportKey(key, 0, BCRYPT_ECCPUBLIC_BLOB, nullptr, blob, sizeof(blob), &n, 0) == ERROR_SUCCESS);
+  assert(n == sizeof(blob));
+  const Bytes body{5,9,8,7,1};
+  Signature sig{};
+  assert(sign_wai(key, body, sig));
+  NCryptFreeObject(key);
+  NCryptFreeObject(provider);
+
+  // Synthetic DER container for the pinned-public-key reader. The outer
+  // signature field is a placeholder: trust here comes from the explicit pin.
+  auto seq = [](const Bytes &data) {
+    assert(data.size() < 256);
+    Bytes out{0x30};
+    if (data.size() >= 128) out.push_back(0x81);
+    out.push_back(uint8_t(data.size()));
+    put(out, data);
+    return out;
+  };
+  const Bytes alg = seq({6,8,42,134,72,206,61,4,3,2});
+  const Bytes name = seq({0x31,10,0x30,8,6,3,85,4,3,12,1,'X'});
+  const Bytes serial{2,2,0,0x81};
+  Bytes tbs = serial;
+  put(tbs, alg);
+  put(tbs, name);
+  Bytes validity;
+  for (const std::string date : {"200101000000Z","490101000000Z"}) {
+    put(validity, {23,13});
+    validity.insert(validity.end(), date.begin(), date.end());
+  }
+  put(tbs, seq(validity));
+  put(tbs, name);
+  Bytes oid{6,7,42,134,72,206,61,2,1};
+  oid.insert(oid.end(), curve_id.begin()+3, curve_id.end());
+  Bytes spki = seq(oid);
+  put(spki, {3,50,0,4});
+  spki.insert(spki.end(), blob+8, blob+56);
+  put(tbs, seq(spki));
+  Bytes cert = seq(tbs);
+  put(cert, alg);
+  put(cert, {3,2,0,1});
+  Identity pinned;
+  pinned.der = seq(cert);
+  assert(decode_pinned(pinned));
+  Bytes expected = name;
+  put(expected, name);
+  put(expected, serial);
+  assert(pinned.id == expected);
+  assert(verify(pinned.key, body.data(), body.size(), sig));
+  auto at = std::search(pinned.der.begin(), pinned.der.end(), oid.begin(), oid.end());
+  assert(at != pinned.der.end());
+  at[oid.size()-1] ^= 1;
+  assert(!decode_pinned(pinned));
+  std::puts("PASS: WAPI-CERT transient Windows KSP, pinned X.509 identity and curve binding");
+}
+
 void transcript() {
   TestSigner server, access;
   auto profile = std::make_unique<Fixture>();
@@ -161,6 +230,7 @@ void transcript() {
 } // namespace
 
 void test_wapi_certificate() {
+  provider_profile();
   transcript();
   Agreement a, b;
   Point ap{}, sta{};
