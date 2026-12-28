@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   station:
-    if: "!contains(github.event.head_commit.message, '[service-only]')"
+    if: "!contains(github.event.head_commit.message, '[rust-only]') && !contains(github.event.head_commit.message, '[service-only]')"
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +44,7 @@ jobs:
           workspaces: rust
           shared-key: pr-debug-tests
           save-if: 'false'
-      - run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-service -- wlan wifi_selection known_networks wapi
+      - run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-service -- wlan wifi_selection known_networks wapi supervisor::mock::manual_join supervisor::mock::concurrent
   picker:
     if: "!contains(github.event.head_commit.message, '[no-picker]') && !contains(github.event.head_commit.message, '[service-only]') && !contains(github.event.head_commit.message, '[station-only]')"
     runs-on: windows-2025
@@ -60,9 +60,11 @@ jobs:
           workspaces: rust
           shared-key: pr-debug-tests
           save-if: 'false'
-      - run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-gpui -- wireless::tests::wapi_label wireless::tests::join_command
+      - run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-core -- l10n::tests::l10n_self_test_and_formatting
+      - if: success() || failure()
+        run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-gpui -- wireless::tests::wapi_label wireless::tests::join_command
   radio:
-    if: "!contains(github.event.head_commit.message, '[service-only]') && !contains(github.event.head_commit.message, '[station-only]')"
+    if: "!contains(github.event.head_commit.message, '[rust-only]') && !contains(github.event.head_commit.message, '[service-only]') && !contains(github.event.head_commit.message, '[station-only]')"
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
