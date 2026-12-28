@@ -188,6 +188,7 @@ fn security(sec: &str) -> String {
         "wpa2/3-psk" => "WPA2/WPA3".to_owned(),
         "wpa3-sae" => "WPA3".to_owned(),
         "wapi-psk" => "WAPI-PSK".to_owned(),
+        "wapi-cert" => "WAPI-CERT".to_owned(),
         "wapi-unsupported" => "WAPI".to_owned(),
         "owe" => L::t("wifi.sec.owe"),
         "802.1x" => L::t("wifi.sec.enterprise"),
@@ -750,13 +751,14 @@ fn localize_wifi_error(raw: &str) -> String {
             };
 
             let wapi = sec == "wapi-psk";
+            let cert = sec == "wapi-cert";
             let enterprise = sec == "802.1x";
             let needs_profile = match sec {
                 "wep" => Some("unsupported-network:wep"),
                 "wapi-unsupported" => Some("unsupported-network:wapi"),
                 _ => None,
             };
-            let expanded = !enterprise && needs_profile.is_none() && self.wlan.expanded.as_ref() == Some(&name)
+            let expanded = !cert && !enterprise && needs_profile.is_none() && self.wlan.expanded.as_ref() == Some(&name)
                 && self.wlan.expanded_wapi.is_none_or(|p| p == wapi)
                 && n["connected"] != true;
             let open = matches!(sec, "open" | "owe");
@@ -813,9 +815,10 @@ fn localize_wifi_error(raw: &str) -> String {
                         if let Some(message) = needs_profile {
                             s.wlan.error = message.to_owned();
                             cx.notify();
-                        } else if saved || open || enterprise {
+                        } else if saved || open || enterprise || cert {
                             let mut cmd = join(&name, "", None, false);
                             cmd["wapi"] = json!(wapi);
+                            cmd["wapiCert"] = json!(cert);
                             cmd["enterprise"] = json!(enterprise);
                             s.dispatch(Action::Service(cmd))
                         } else {
@@ -978,6 +981,7 @@ mod tests {
     #[test]
     fn wapi_label() {
         assert_eq!(security("wapi-psk"), "WAPI-PSK");
+        assert_eq!(security("wapi-cert"), "WAPI-CERT");
         assert_eq!(security("wapi-unsupported"), "WAPI");
         assert!(super::security("802.1x").contains("802.1X"));
         assert_eq!(super::security("wep"), "WEP / WPA");

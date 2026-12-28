@@ -1186,6 +1186,7 @@ impl Supervisor {
                 let request = json!({
                     "ssid":ssid, "password":cmd["password"], "auto":cmd["auto"],
                     "hidden":cmd["hidden"], "wapi":cmd["wapi"].as_bool(),
+                    "wapiCert":cmd["wapiCert"].as_bool(),
                     "enterprise":cmd["enterprise"].as_bool()
                 });
                 let why = s.connect(&request, None, now);

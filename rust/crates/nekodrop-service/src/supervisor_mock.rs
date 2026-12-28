@@ -1255,6 +1255,34 @@ fn wlan_enterprise_rejoin_uses_only_the_inherited_session() {
 }
 
 #[test]
+fn wapi_cert_explicit_join_does_not_save_a_password_or_select_a_wpa_twin() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    boot(&s, &h, t);
+    h.line(r#"{"event":"scan","state":"done"}"#);
+    s.tick(t);
+    {
+        let mut state = s.lock();
+        state.rt.scan = vec![
+            WifiAp::new("Office", "10:00:00:00:00:01", 36, -40, "wpa2-psk"),
+            WifiAp::new("Office", "10:00:00:00:00:02", 44, -62, "wapi-cert"),
+        ];
+        state.rt.scan_at = Some(t);
+    }
+    assert_eq!(s.snapshot()["networks"][0]["security"], "wapi-cert");
+    let mut join = json!({"do":"wifi-connect","ssid":"Office","wapiCert":true,"wapi":false});
+    join["password"] = json!("fixture-password");
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "unsupported-network:wapi");
+    join["password"] = Value::Null;
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "");
+    let state = s.lock();
+    let n = state.rt.net.as_ref().unwrap();
+    assert_eq!(n.security, "wapi-cert");
+    assert_eq!(n.channel, 44);
+    assert!(!n.open && n.passphrase.is_none() && n.psk_hex.is_none());
+    assert!(state.rt.known.find("Office").is_none());
+}
+
+#[test]
 fn wapi_pin_survives_dispatch_scan_and_faster_wpa_lookalike() {
     for wapi in [false, true] {
         let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);

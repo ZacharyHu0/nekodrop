@@ -27,6 +27,7 @@ impl SupervisorInner {
                         })
                 })
                 .or_else(|| selection::best_band(aps.iter().filter(|a| enterprise && a.security == "802.1x")))
+                .or_else(|| selection::best_band(aps.iter().filter(|a| a.security == "wapi-cert")))
                 .or_else(|| selection::for_name(&aps, profile.as_ref(), None))
                 .or_else(|| aps.iter().max_by_key(|a| a.dbm))
                 .unwrap();
@@ -86,9 +87,13 @@ impl SupervisorInner {
         let hidden = cmd["hidden"] == true || known.is_some_and(|k| k.hidden);
         let auto = automatic.is_some();
         let pinned = cmd["wapi"].as_bool();
+        let cert = cmd["wapiCert"] == true;
+        if cert && (pw.is_some() || pinned == Some(true) || cmd["enterprise"] == true || auto) {
+            return "unsupported-network:wapi";
+        }
         let inherited = self.rt.enterprise.as_ref().filter(|n| n.ssid == ssid);
         let enterprise = cmd["enterprise"].as_bool()
-            .unwrap_or(!auto && inherited.is_some() && pw.is_none() && pinned.is_none());
+            .unwrap_or(!cert && !auto && inherited.is_some() && pw.is_none() && pinned.is_none());
         if enterprise && (inherited.is_none() || pw.is_some() || pinned == Some(true)) {
             return "unsupported-network:enterprise";
         }
@@ -98,6 +103,7 @@ impl SupervisorInner {
             .iter()
             .filter(|ap| {
                 ap.ssid == ssid
+                    && (cert == (ap.security == "wapi-cert"))
                     && (!enterprise || ap.security == "802.1x")
                     && pinned.is_none_or(|wapi| wapi == (ap.security == "wapi-psk"))
                     && (cmd["retry"] != true
@@ -106,14 +112,14 @@ impl SupervisorInner {
             .cloned()
             .collect();
         let target = automatic.or_else(|| {
-            if enterprise {
+            if enterprise || cert {
                 selection::best_band(&aps).cloned()
             } else {
                 selection::for_name(&aps, profile.as_ref(), pw).cloned()
             }
         });
         if target.is_none() && (!aps.is_empty()
-            || (pinned.is_some() && self.rt.scan.iter().any(|a| a.ssid == ssid))) {
+            || ((cert || pinned.is_some()) && self.rt.scan.iter().any(|a| a.ssid == ssid))) {
             return "no compatible access point for this network";
         }
         if target.is_none()
@@ -140,6 +146,20 @@ impl SupervisorInner {
         }
         let ap = target.unwrap();
         let security = ap.security;
+        if cert {
+            if security != "wapi-cert" {
+                return "unsupported-network:wapi";
+            }
+            self.rt.net = Some(WlanNetwork {
+                ssid: ssid.into(),
+                bssid: ap.bssid,
+                channel: ap.channel,
+                security,
+                ..Default::default()
+            });
+            self.start_join(ssid, false, false);
+            return "";
+        }
         if enterprise {
             let Some(mut net) = inherited.cloned() else { return "unsupported-network:enterprise" };
             if security != "802.1x" || net.eap_profile.is_none() {
@@ -404,7 +424,7 @@ impl SupervisorInner {
                         .scan_at
                         .is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(20))
                 {
-                    self.rt.pending_join = Some(json!({"ssid":n.ssid,"retry":true,"wapi":n.security == "wapi-psk","enterprise":n.eap_profile.is_some()}));
+                    self.rt.pending_join = Some(json!({"ssid":n.ssid,"retry":true,"wapiCert":n.security == "wapi-cert","wapi":n.security == "wapi-psk","enterprise":n.eap_profile.is_some()}));
                     self.scan(&self.ssid.clone(), false, now)
                 }
             }
@@ -457,7 +477,7 @@ impl Supervisor {
                     if !s.rt.confirmed {
                         let ssid = s.ssid.clone();
                         let manual = s.rt.manual;
-                        if !s.rt.net.as_ref().is_some_and(|n| n.eap_profile.is_some()) {
+                        if !s.rt.net.as_ref().is_some_and(|n| n.eap_profile.is_some() || n.security == "wapi-cert") {
                             s.rt.known.confirm_connection(&ssid, manual, now_ms());
                         }
                         s.rt.confirmed = true
