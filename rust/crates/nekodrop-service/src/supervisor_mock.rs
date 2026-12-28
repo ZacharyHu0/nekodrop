@@ -2736,3 +2736,27 @@ fn intel_9560_joins_wifi_concurrently_on_both_awdl_and_cross_channels() {
         assert_eq!(s.snapshot()["concurrentFallback"], "", "channel {channel}");
     }
 }
+
+#[test]
+fn committing_automatic_channel_trial_keeps_live_channel() {
+    let (s, h, t) = setup(
+        ServiceConfig { mode: NetMode::Dedicated, country: "CN".into(), pin_channel: 44, ..Default::default() },
+        ChipKind::Mt792x,
+    );
+    h.state().no_auto_saved = true;
+    s.boot();
+    s.tick(t);
+    h.line("ready on channel 44");
+    s.tick(t + sec(1));
+    s.dispatch(17, &json!({"do":"radio-trial","key":"pinChannel","on":0}), t + sec(2));
+    s.tick(t + sec(2));
+    assert_eq!(h.state().last_launch.as_ref().unwrap().args[0], "149");
+    h.line("ready on channel 149");
+    s.tick(t + sec(3));
+    assert_eq!(s.snapshot()["channel"], 149);
+    assert_eq!(s.snapshot()["radioTrial"]["on"], 0);
+    s.dispatch(17, &json!({"do":"radio-profile"}), t + sec(4));
+    assert_eq!(s.snapshot()["pinChannel"], 0);
+    assert!(s.snapshot()["radioTrial"].is_null());
+    assert_eq!(s.snapshot()["channel"], 149, "saving a trial must not clear a running channel");
+}
