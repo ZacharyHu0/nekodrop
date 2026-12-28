@@ -737,6 +737,22 @@ void test_enterprise_peer() {
 }
 
 void test_host_ciphers() {
+  ccmp::Replay replay;
+  replay.install(true, 2, 80);
+  auto video = replay.stamp(true, 2, true, 5);
+  auto voice = replay.stamp(true, 2, true, 6);
+  auto data = replay.stamp(false, 0, true, 0);
+  auto mgmt = replay.stamp(false, 0, false, 0);
+  assert(!replay.accept(voice, 80) && replay.accept(video, 120));
+  assert(replay.accept(voice, 81) && !replay.accept(video, 120));
+  assert(replay.accept(data, 10) && replay.accept(mgmt, 1));
+  replay.install(false, 0, 0);
+  assert(!replay.accept(data, 11) && !replay.current(mgmt));
+  assert(replay.accept(replay.stamp(false, 0, true, 0), 1));
+  assert(replay.current(voice));
+  replay.install(true, 2, 42);
+  assert(!replay.accept(video, 121) && !replay.current(voice));
+  std::puts("PASS: MediaTek group RSC per TID and stale reordered frame rejection");
   using Bytes = std::vector<uint8_t>;
   using sta_rsn::Pairwise;
   const Bytes from_ap = {0x88,2,0,0, 2,0,0,0,0,1, 2,0,0,0,0,2, 2,0,0,0,0,3, 0,0,5,0, 9,8,7,6};
