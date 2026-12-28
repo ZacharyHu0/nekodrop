@@ -1,0 +1,23 @@
+name: TLS interop 383
+on:
+  push:
+    branches: [codex/qa-383-tls]
+permissions:
+  contents: read
+jobs:
+  interop:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile unchanged station code with TLS input adapter
+        shell: pwsh
+        run: |
+          . ./scripts/toolchain.ps1
+          $tools = Initialize-Toolchain
+          & $tools.CMake -S radiocommon -B build/interop -G Ninja "-DCMAKE_MAKE_PROGRAM=$($tools.Ninja)" "-DCMAKE_CXX_COMPILER=$($tools.Cl)" -DCMAKE_BUILD_TYPE=Release
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $tools.CMake --build build/interop --target tls_interop
+      - name: Local memory BIOs and a one-use CA, no network
+        run: python .github/tls-interop.py
