@@ -187,6 +187,7 @@ impl SupervisorInner {
             channel: ap.channel,
             security,
             windows_gcmp256: false,
+            eap_machine: None,
             passphrase: pass,
             psk_hex: psk,
             open,

@@ -7,7 +7,7 @@
  * WPA2-Personal (AKM 2, with management frame protection when the network
  * requires it), WPA2-Personal SHA-256 (AKM 6), WPA3-Personal (SAE, AKM 8,
  * hunting and pecking or H2E) and Enhanced Open (OWE, AKM 18).
- * Enterprise (802.1X), WEP and TKIP are refused at join.
+ * Windows EAPHost machine profiles use AKM 1/5. WEP and TKIP are refused at join.
  */
 #pragma once
 
@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "sta_device.h"
+#include "sta_eap.h"
 #include "sta_mac_nat.h"
 #include "sta_tx_policy.h"
 #include "sta_rsn.h"
@@ -33,6 +34,8 @@ struct StaConfig {
   std::string passphrase; /* 8-63 characters, or empty with `psk_hex` or `open` */
   std::string psk_hex;    /* 64 hex digits */
   bool open = false;
+  std::string eap_config;
+  bool require_eap_sha256 = false;
   bool require_sae = false, require_owe = false; /* preserve the selected network's authentication */
   bool windows_gcmp256 = false; /* require positive CCMP evidence before association */
   std::string tap;        /* TAP adapter name or GUID; empty: the first */
@@ -181,9 +184,10 @@ private:
   /* Key management for this join, from the beacon's RSN element: "" or why not. */
   std::string choose_akm();
   std::vector<uint8_t> rsn_ie() const;
+  bool enterprise() const { return _akm == Akm::Eap || _akm == Akm::EapSha256; }
   bool plain() const { return _akm == Akm::None; }
   /* EAPOL-Key descriptor version: 2 (AKM 2), 3 (AKM 6), 0 (AKM-defined: SAE, OWE). */
-  uint16_t key_version() const { return _akm == Akm::PskSha256 ? 3 : (_akm == Akm::Sae || _akm == Akm::Owe) ? 0 : 2; }
+  uint16_t key_version() const { return (_akm == Akm::PskSha256 || _akm == Akm::EapSha256) ? 3 : (_akm == Akm::Sae || _akm == Akm::Owe) ? 0 : 2; }
   bool compute_mic(const uint8_t *key, const uint8_t *data, size_t len, uint8_t out[16]) const;
   const char *akm_name() const;
   void sae_send_commit();
@@ -211,6 +215,9 @@ private:
   Logger _log;
   TapAdapter _tap;
   StaConfig _cfg;
+  sta_eap::Peer _eap;
+  bool _eap_ready = false;
+  unsigned _eap_starts = 0;
   std::array<uint8_t, 6> _addr{};
   std::array<uint8_t, 6> _tap_mac{};
   bool _mac_nat = false;
@@ -232,7 +239,7 @@ private:
   unsigned _action_logged = 0; /* the AP's action frames, logged for the first few */
 
   /* Key management: AKM suite type in 00-0F-AC (0 = none, an open network). */
-  enum class Akm : uint8_t { None = 0, Psk = 2, PskSha256 = 6, Sae = 8, Owe = 18 };
+  enum class Akm : uint8_t { None = 0, Eap = 1, Psk = 2, EapSha256 = 5, PskSha256 = 6, Sae = 8, Owe = 18 };
   Akm _akm = Akm::Psk;
   // Fixed at join. Subsequent beacons must not change the negotiated key lengths.
   sta_rsn::Pairwise _pairwise = sta_rsn::Pairwise::Ccmp128, _group = sta_rsn::Pairwise::Ccmp128;
