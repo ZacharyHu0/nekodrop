@@ -155,6 +155,17 @@ bool StaConfig::load(const std::string &path, std::string &error) {
     else if (k == "passphrase") passphrase = v;
     else if (k == "psk") psk_hex = v;
     else if (k == "open") open = v == "1" || v == "true";
+    else if (k == "windows_wpa") {
+      using Profile = sta_wpa::Profile;
+      if (v == "wpa-tkip") legacy = Profile::WpaTkip;
+      else if (v == "wpa-ccmp") legacy = Profile::WpaCcmp;
+      else if (v == "rsn-tkip") legacy = Profile::RsnTkip;
+      else if (v == "rsn-ccmp") legacy = Profile::RsnCcmpAllowTkipGroup;
+      else {
+        error = "unrecognized Windows WPA policy";
+        return false;
+      }
+    }
     else if (k == "wep_static") {
       // Auth (O/S), zero-based key index, key in hex. Never infer WEP from password length.
       if (wep || (v.size() != 14 && v.size() != 30) || (v[0] != 'S' && v[0] != 'O') ||
@@ -199,6 +210,8 @@ bool StaConfig::load(const std::string &path, std::string &error) {
   else if (!have_bssid) error = "bssid missing";
   else if (!awdl::fixed_schedule_channel(channel) && !(channel >= 52 && channel <= 144) && channel != 165)
     error = "unsupported channel " + std::to_string(channel);
+  else if (legacy != sta_wpa::Profile::None && (wep || open || require_sae || require_owe ||
+           require_eap_sha256 || !eap_config.empty() || windows_gcmp256)) error = "incompatible WPA policy";
   else if (wep && (!wep->valid() || open || require_sae || require_owe || require_eap_sha256 ||
                    windows_gcmp256 || !passphrase.empty() || !psk_hex.empty() || !eap_config.empty()))
     error = "incompatible static WEP configuration";
@@ -319,6 +332,9 @@ void WifiStation::reset_join_state() {
   _ap_heard_running = false;
   _keys_installed = _ptk_ready = _replay_valid = _rekey = _ptk_installed = _m4_unsent = false;
   _install_at = 0;
+  _legacy_ie.clear();
+  std::memset(_tkip_rx, 0, sizeof(_tkip_rx));
+  _tkip_group_rsc = 0;
   _gtk_len = 0;
   _gtk_in_fw_valid = false;
   _last_reply.clear();
@@ -354,7 +370,10 @@ const char *WifiStation::akm_name() const {
   case Akm::Wep: return "static WEP";
   case Akm::Eap: return "802.1X";
   case Akm::EapSha256: return "802.1X-SHA256";
-  case Akm::Psk: return _pmf ? "WPA2, protected management frames" : "WPA2";
+  case Akm::Psk:
+    if (wpa1()) return tkip() ? "WPA-PSK/TKIP" : "WPA-PSK/CCMP";
+    if (tkip()) return "WPA2-PSK/TKIP";
+    return _pmf ? "WPA2, protected management frames" : "WPA2";
   case Akm::PskSha256: return "WPA2-SHA256";
   case Akm::Sae: return _sae_h2e ? "WPA3-SAE H2E" : "WPA3-SAE";
   case Akm::Owe: return "Enhanced Open";
@@ -378,6 +397,26 @@ std::string WifiStation::choose_akm() {
     _sae_h2e = false;
     _rsn_ie.clear();
     _join_rsnxe.clear();
+    return "";
+  }
+  _legacy_ie.clear();
+  if (legacy_requested()) {
+    const auto &ie = wpa1() ? _ap_wpa_raw : _ap_rsn_raw;
+    uint8_t group = 0;
+    if (!_beacon_seen || !(_ap_capab & 0x10) || _truncated_ies || _ap_wapi ||
+        _cfg.open || _cfg.require_sae || _cfg.require_owe || _cfg.require_eap_sha256 ||
+        !_cfg.eap_config.empty() || _cfg.windows_gcmp256 || !sta_wpa::matches(ie, _cfg.legacy, group))
+      return "the access point does not match the selected Windows WPA profile";
+    _pairwise = sta_wpa::tkip(_cfg.legacy) ? Cipher::Tkip : Cipher::Ccmp128;
+    _group = group == 2 ? Cipher::Tkip : Cipher::Ccmp128;
+    if ((tkip() || _group == Cipher::Tkip) && !_dev.sta_tkip()) {
+      _unsupported = tkip() ? "wep-or-wpa" : "tkip-group";
+      return "this radio cannot install TKIP keys";
+    }
+    _akm = Akm::Psk;
+    _sae_h2e = false;
+    _legacy_ie = ie;
+    _rsn_ie = wpa1() ? sta_wpa::association(group, static_cast<uint8_t>(_pairwise)) : rsn_ie();
     return "";
   }
   if (_cfg.windows_gcmp256 && (!_beacon_seen || !_ap_rsn))
@@ -453,6 +492,8 @@ bool WifiStation::install_gtk() {
   if (!_dev.sta_set_rsn_key(true, _gtk_index, _gtk, _group)) return false;
   std::memcpy(_gtk_in_fw, _gtk, _gtk_len);
   _gtk_in_fw_idx = static_cast<uint8_t>(_gtk_index);
+  if (_group == sta_rsn::Pairwise::Tkip)
+    for (auto &pn : _tkip_rx[1]) pn = _tkip_group_rsc;
   _gtk_in_fw_valid = true;
   return true;
 }
@@ -521,6 +562,7 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
   _ap_akms = 0;
   _ap_rsn_caps = 0;
   _ap_rsn_raw.clear();
+  _ap_wpa_raw.clear();
   _ap_rsnxe.clear();
   _bad_rsnxe = false;
   _ap_width = 20;
@@ -540,7 +582,11 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
     i += 2 + n; // A malformed payload invalidates only this IE.
     if (id == 48) _ap_rsn_any = true;
     if (id == 68) _ap_wapi = true;
-    if (id == 221 && n >= 4 && !std::memcmp(v, "\x00\x50\xf2\x01", 4)) _ap_wpa = true;
+    if (id == 221 && n >= 4 && !std::memcmp(v, "\x00\x50\xf2\x01", 4)) {
+      if (_ap_wpa) _truncated_ies = true;
+      _ap_wpa = true;
+      _ap_wpa_raw.assign(v, v + n);
+    }
     if (id == 1 || id == 50) _ap_rates.insert(_ap_rates.end(), v, v + n);
     else if (id == 5 && n >= 2) {
       _dtim_count = v[0];
@@ -557,7 +603,7 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
     else if (id == 48 && n >= 18) {
       /* RSN (9.4.2.25): version, group cipher, pairwise ciphers, AKMs,
        * capabilities, PMKIDs, group management cipher. */
-      _ap_rsn_raw.assign(v, v + std::min<size_t>(n, 64));
+      _ap_rsn_raw.assign(v, v + n);
       _ap_rsn = _ap_gcmp256 = false;
       _ap_rsn_any = true;
       _ap_group_cipher = std::memcmp(v + 2, kRsnOui, 3) == 0 ? v[5] : 0xff;
@@ -617,7 +663,7 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
 void WifiStation::learn_beacon(const uint8_t *f, size_t len) {
   if (len < 36) return;
   parse(f, len);
-  if (_cfg.wep) {
+  if (_cfg.wep || sta_wpa::tkip(_cfg.legacy)) {
     _ap_ht = _ap_vht = _ap_wmm = _ap_2ss = false;
     _ap_width = 20;
     _ap_he = {};
@@ -930,6 +976,7 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
       std::string rsn_hex;
       rsn_hex.reserve(_ap_rsn_raw.size() * 2);
       for (uint8_t b : _ap_rsn_raw) {
+        if (rsn_hex.size() >= 128) break;
         char h[3];
         std::snprintf(h, sizeof(h), "%02x", b);
         rsn_hex += h;
@@ -1212,7 +1259,21 @@ void WifiStation::handle_data(const RxFrame &f) {
       return;
     }
     if (len < 8) return;
-    body += 8; /* CCMP header stays in place */
+    if ((group ? _group : _pairwise) == sta_rsn::Pairwise::Tkip) {
+      // Intel Gen2: require the hardware TKIP, ICV, Michael and decryption
+      // indications and track the 48-bit TSC separately for each RX priority.
+      constexpr uint16_t kIcvOk = 1u << 5, kCipherMask = 7u << 8, kTkip = 3u << 8;
+      const size_t trailer = f.mic_stripped ? 0 : 12;
+      if (!_keys_installed || len < 8 + trailer || !(f.status & kIcvOk) ||
+          (f.status & kCipherMask) != kTkip || (body[3] & 0x3f) != 0x20 ||
+          (group ? (!_gtk_in_fw_valid || (body[3] >> 6) != _gtk_in_fw_idx) : (body[3] >> 6) != 0)) return;
+      const uint64_t tsc = (le48(body + 2) & ~0xffffULL) | (body[0] << 8) | body[2];
+      const unsigned tid = f.data[0] & 0x80 ? f.data[24] & 15 : 16;
+      auto &last = _tkip_rx[group ? 1 : 0][tid];
+      if (tsc <= last) return;
+      last = tsc;
+    }
+    body += 8; /* cipher header stays in place */
     len -= 8;
     if (!f.mic_stripped) {
       const auto mic = sta_rsn::mic_len(group ? _group : _pairwise);
@@ -1723,8 +1784,9 @@ void WifiStation::take_igtk(const std::vector<uint8_t> &plain) {
 /* The EAPOL-Key MIC for the AKM in use (12.7.3): HMAC-SHA1 (AKM 2),
  * AES-CMAC (AKM 6, SAE), HMAC-SHA256 truncated (OWE, group 19). */
 bool WifiStation::compute_mic(const uint8_t *key, const uint8_t *data, size_t len, uint8_t out[16]) const {
+  if (tkip()) return crypto::wpa1_mic(key, data, len, out);
   if (_akm == Akm::PskSha256 || _akm == Akm::EapSha256 || _akm == Akm::Sae) return wpa3::aes_cmac(key, data, len, out);
-  uint8_t mac[32];
+  uint8_t mac[32]{};
   const bool ok = _akm == Akm::Owe ? crypto::hmac_sha256(key, 16, data, len, mac) : crypto::hmac_sha1(key, 16, data, len, mac);
   std::memcpy(out, mac, 16);
   return ok;
@@ -1739,11 +1801,12 @@ bool WifiStation::mic_ok(const uint8_t *eapol, size_t len, const uint8_t *key) {
   return std::memcmp(mac, eapol + 81, 16) == 0;
 }
 
-void WifiStation::add_mic(std::vector<uint8_t> &eapol, const uint8_t *key) {
+bool WifiStation::add_mic(std::vector<uint8_t> &eapol, const uint8_t *key) {
   std::memset(eapol.data() + 81, 0, 16);
   uint8_t mac[16];
-  compute_mic(key ? key : kck(), eapol.data(), eapol.size(), mac);
+  if (!compute_mic(key ? key : kck(), eapol.data(), eapol.size(), mac)) return false;
   std::memcpy(eapol.data() + 81, mac, 16);
+  return true;
 }
 
 bool WifiStation::send_eapol(const std::vector<uint8_t> &eapol, bool protect) {
@@ -1769,7 +1832,7 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
     default: return;
     }
   }
-  if (plain() || wep() || len < 99 || body[1] != 3 || body[4] != 2) return;
+  if (plain() || wep() || len < 99 || body[1] != 3 || body[4] != (wpa1() ? 254 : 2)) return;
   /* Only while a handshake can be going on: a late message after a failed
    * join must not refill what fail() cleared (round 2 #8). */
   if (_state != State::Handshake && _state != State::Running) return;
@@ -1780,6 +1843,8 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
   const size_t total = 4 + be16(body + 2);
   if (total > len || total < 99) return;
   const uint16_t info = be16(body + 5);
+  const uint16_t key_length = be16(body + 7);
+  if (wpa1() && key_length != sta_rsn::tk_len((info & kKeyPairwise) ? _pairwise : _group)) return;
   if ((info & kKeyVersionMask) != key_version()) {
     _log("station: unexpected EAPOL key version " + std::to_string(info & kKeyVersionMask) + " for " + akm_name());
     return;
@@ -1822,7 +1887,8 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
     const uint16_t blen = static_cast<uint16_t>(95 + kd.size());
     e[2] = static_cast<uint8_t>(blen >> 8);
     e[3] = static_cast<uint8_t>(blen);
-    e[4] = 2;
+    e[4] = wpa1() ? 254 : 2;
+    if (wpa1()) std::memcpy(&e[7], body + 7, 2);
     e[5] = static_cast<uint8_t>(reply_info >> 8);
     e[6] = static_cast<uint8_t>(reply_info);
     std::memcpy(&e[9], replay, 8);
@@ -1843,7 +1909,7 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
     _install_at = 0;
     _ptk_installed = _m4_unsent = false;
     std::memcpy(_anonce, body + 17, 32);
-    crypto::random_bytes(_snonce, 32);
+    if (!crypto::random_bytes(_snonce, 32)) return fail("EAPOL nonce generation failed");
     if (!derive_ptk(_anonce, _rekey ? _tptk : _ptk)) return;
     _ptk_ready = true;
     std::memcpy(_replay, replay, 8);
@@ -1852,12 +1918,14 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
     if (_sae_h2e) ies.insert(ies.end(), {244, 1, 0x20});
     std::vector<uint8_t> m2 = make_reply(key_version() | kKeyPairwise | kKeyMic, ies);
     std::memcpy(&m2[17], _snonce, 32);
-    add_mic(m2);
+    if (!add_mic(m2)) return fail("EAPOL integrity provider unavailable");
     const bool protect = _keys_installed;
     send_eapol(m2, protect);
     remember(m2, protect);
     _log(std::string("station: 4-way handshake 1/4 received, 2/4 sent") + (_rekey ? " (rekey)" : ""));
   } else if ((info & kKeyPairwise) && (info & kKeyAck) && (info & kKeyMic) && (info & kKeyInstall)) {
+    // WPA1's initial group handshake follows the pairwise exchange.
+    const uint16_t m4_info = key_version() | kKeyPairwise | kKeyMic | (info & kKeySecure);
     /* Message 3: verify, unwrap the GTK, answer, install. */
     if (!_ptk_ready || std::memcmp(body + 17, _anonce, 32) != 0) return;
     if (_ptk_installed) {
@@ -1867,8 +1935,8 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
        * (round 2 #1). */
       if (!mic_ok(body, total)) return;
       std::memcpy(_replay, replay, 8);
-      std::vector<uint8_t> again = make_reply(key_version() | kKeyPairwise | kKeyMic | kKeySecure, {});
-      add_mic(again);
+      std::vector<uint8_t> again = make_reply(m4_info, {});
+      if (!add_mic(again)) return fail("EAPOL integrity provider unavailable");
       send_eapol(again, true);
       remember(again, true);
       _log("station: message 3/4 repeated; 4/4 sent again");
@@ -1882,18 +1950,27 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
     if ((_akm == Akm::Sae || enterprise() || _akm == Akm::Owe) &&
         (!(info & kKeyEncryptedData) || data_len < 24))
       return fail("message 3/4 lacks protected key data");
-    if ((info & kKeyEncryptedData) && data_len >= 24) {
+    if (wpa1()) {
+      if ((info & kKeyEncryptedData) || !sta_wpa::authenticated_ie(key_data, data_len, true, _legacy_ie))
+        return fail("WPA security policy changed during authentication");
+    } else if ((info & kKeyEncryptedData) && data_len >= 24) {
       std::vector<uint8_t> plain;
-      if (!crypto::aes_unwrap(kck() + 16, 16, key_data, data_len, plain))
+      if (!(tkip() ? crypto::wpa1_key_data(kck() + 16, body + 49, key_data, data_len, plain)
+                   : crypto::aes_unwrap(kck() + 16, 16, key_data, data_len, plain)))
         return fail("could not unwrap the group key");
+      if (!_legacy_ie.empty() && !sta_wpa::authenticated_ie(plain.data(), plain.size(), false, _legacy_ie))
+        return fail("RSN policy changed during authentication");
+      _tkip_group_rsc = le48(body + 65);
       if (_akm == Akm::Sae && !matches_rsnxe(plain))
         return fail("SAE: RSN extension changed between discovery and handshake");
       if (!take_gtk(plain)) return fail("message 3/4 carries no usable group key");
       take_igtk(plain);
       if (_pmf && !_igtk_valid) _log("station: message 3/4 carries no integrity group key");
+    } else if (!_legacy_ie.empty()) {
+      return fail("RSN message 3/4 lacks encrypted group key data");
     }
-    std::vector<uint8_t> m4 = make_reply(key_version() | kKeyPairwise | kKeyMic | kKeySecure, {});
-    add_mic(m4);
+    std::vector<uint8_t> m4 = make_reply(m4_info, {});
+    if (!add_mic(m4)) return fail("EAPOL integrity provider unavailable");
     if (_rekey || !_dev.sta_keys_before_m4()) {
       /* During a rekey message 4 goes out under the key in use. */
       const bool protect = _keys_installed;
@@ -1916,6 +1993,7 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
      * lost for want of a key. Message 4 itself still goes out in the clear. */
     if (!_dev.sta_set_rsn_key(false, 0, _ptk + 32, _pairwise)) return fail("could not install the pairwise key");
     _ptk_installed = true;
+    if (tkip()) std::memset(_tkip_rx[0], 0, sizeof(_tkip_rx[0]));
     if (_gtk_len && !install_gtk()) return fail("could not install the group key");
     if (!install_igtk()) return fail("could not install the integrity group key");
     _keys_installed = true;
@@ -1926,6 +2004,10 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
       _log("station: message 4/4 could not be queued; waiting for 3/4 again");
     } else {
       _log("station: 4-way handshake 3/4 received, keys installed, 4/4 sent");
+    }
+    if (wpa1() && !_gtk_in_fw_valid) {
+      _state_since = _now;
+      return;
     }
     _state = State::Running;
     _state_since = _now;
@@ -1942,17 +2024,34 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
      * (Codex review #5): acknowledging a key we could not install would
      * silently cut broadcasts (ARP, DHCP). */
     std::vector<uint8_t> plain;
-    if (!(info & kKeyEncryptedData) || !crypto::aes_unwrap(_ptk + 16, 16, key_data, data_len, plain) ||
-        !take_gtk(plain))
+    if (!wpa1() && !(info & kKeyEncryptedData)) return fail("unprotected group key data");
+    if (!(tkip() ? crypto::wpa1_key_data(_ptk + 16, body + 49, key_data, data_len, plain)
+                 : crypto::aes_unwrap(_ptk + 16, 16, key_data, data_len, plain)))
       return fail("the group key update could not be read");
-    take_igtk(plain);
+    if (wpa1()) {
+      if (plain.size() != key_length || key_length > sizeof(_gtk)) return fail("invalid WPA group key size");
+      _gtk_index = (info >> 4) & 3;
+      _gtk_len = key_length;
+      std::memcpy(_gtk, plain.data(), key_length);
+    } else {
+      if (!take_gtk(plain)) return fail("no group key in group key update");
+      take_igtk(plain);
+    }
+    _tkip_group_rsc = le48(body + 65);
     if (!install_gtk()) return fail("the firmware refused the new group key");
     if (!install_igtk()) return fail("the firmware refused the new integrity group key");
-    std::vector<uint8_t> g2 = make_reply(key_version() | kKeyMic | kKeySecure, {});
-    add_mic(g2, _ptk);
+    std::vector<uint8_t> g2 = make_reply(key_version() | kKeyMic | kKeySecure | (wpa1() ? info & 0x30 : 0), {});
+    if (!add_mic(g2, _ptk)) return fail("EAPOL integrity provider unavailable");
     send_eapol(g2, true);
     remember(g2, true);
-    _log("station: group key renewed");
+    if (wpa1() && _state == State::Handshake) {
+      _state = State::Running;
+      _state_since = _now;
+      _tap.set_connected(true);
+      _log(std::string("station: connected (") + akm_name() + ")");
+    } else {
+      _log("station: group key renewed");
+    }
   }
 }
 
@@ -2005,9 +2104,14 @@ void WifiStation::tick(uint64_t now_us) {
     }
     if (!_dev.sta_set_rsn_key(false, 0, _ptk + 32, _pairwise)) return fail("could not install the pairwise key");
     _ptk_installed = true;
+    if (tkip()) std::memset(_tkip_rx[0], 0, sizeof(_tkip_rx[0]));
     if (_gtk_len && !install_gtk()) return fail("could not install the group key");
     if (!install_igtk()) return fail("could not install the integrity group key");
     _keys_installed = true;
+    if (wpa1() && !_gtk_in_fw_valid) {
+      _state_since = now_us;
+      return;
+    }
     if (rekey) {
       _log("station: pairwise key renewed");
     } else {
@@ -2035,7 +2139,7 @@ void WifiStation::tick(uint64_t now_us) {
       send_probe();
     }
     if (_beacon_seen || now_us - _state_since > 3000000) {
-      if (!_cfg.wep && !_cfg.open && _beacon_seen && !_ap_rsn && (_ap_capab & 0x10)) {
+      if (!_cfg.wep && !legacy_requested() && !_cfg.open && _beacon_seen && !_ap_rsn && (_ap_capab & 0x10)) {
         /* Say which, for the service and the user (#97): a WPA/WPA2 mixed
          * router keeps TKIP as its group cipher although clients use CCMP. */
         if (_ap_rsn_any && _ap_group_cipher == 2 && _ap_pairwise == sta_rsn::Pairwise::Ccmp128) {

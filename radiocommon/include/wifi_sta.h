@@ -23,6 +23,7 @@
 #include "sta_device.h"
 #include "sta_eap.h"
 #include "sta_wep.h"
+#include "sta_wpa.h"
 #include "sta_mac_nat.h"
 #include "sta_tx_policy.h"
 #include "sta_rsn.h"
@@ -38,6 +39,7 @@ struct StaConfig {
   bool open = false;
   std::string eap_config;
   std::optional<sta_wep::Profile> wep;
+  sta_wpa::Profile legacy = sta_wpa::Profile::None;
   bool require_eap_sha256 = false;
   bool require_sae = false, require_owe = false; /* preserve the selected network's authentication */
   bool windows_gcmp256 = false; /* require positive CCMP evidence before association */
@@ -75,7 +77,7 @@ struct WifiBeacon {
   uint8_t _ap_group_cipher = 0;  /* RSN group cipher suite type (2 TKIP, 4 CCMP), 0 unknown */
   uint32_t _ap_akms = 0; /* bit n: AKM 00-0F-AC:n offered */
   uint16_t _ap_rsn_caps = 0;
-  std::vector<uint8_t> _ap_rsn_raw, _ap_rsnxe;
+  std::vector<uint8_t> _ap_rsn_raw, _ap_rsnxe, _ap_wpa_raw;
   bool _bad_rsnxe = false;
   uint16_t _ap_capab = 0, _beacon_int = 100;
   uint8_t _dtim = 1;
@@ -189,11 +191,17 @@ private:
   /* Key management for this join, from the beacon's RSN element: "" or why not. */
   std::string choose_akm();
   std::vector<uint8_t> rsn_ie() const;
+  bool wpa1() const { return sta_wpa::wpa1(_cfg.legacy); }
+  bool tkip() const { return _pairwise == sta_rsn::Pairwise::Tkip; }
+  bool legacy_requested() const {
+    return _cfg.legacy != sta_wpa::Profile::None &&
+           (_cfg.legacy != sta_wpa::Profile::RsnCcmpAllowTkipGroup || _ap_group_cipher == 2);
+  }
   bool wep() const { return _akm == Akm::Wep; }
   bool enterprise() const { return _akm == Akm::Eap || _akm == Akm::EapSha256; }
   bool plain() const { return _akm == Akm::None; }
   /* EAPOL-Key descriptor version: 2 (AKM 2), 3 (AKM 6), 0 (AKM-defined: SAE, OWE). */
-  uint16_t key_version() const { return (_akm == Akm::PskSha256 || _akm == Akm::EapSha256) ? 3 : (_akm == Akm::Sae || _akm == Akm::Owe) ? 0 : 2; }
+  uint16_t key_version() const { return tkip() ? 1 : (_akm == Akm::PskSha256 || _akm == Akm::EapSha256) ? 3 : (_akm == Akm::Sae || _akm == Akm::Owe) ? 0 : 2; }
   bool compute_mic(const uint8_t *key, const uint8_t *data, size_t len, uint8_t out[16]) const;
   const char *akm_name() const;
   void sae_send_commit();
@@ -215,7 +223,7 @@ private:
   /* The IGTK KDE (PMF), if the key data carries one. */
   void take_igtk(const std::vector<uint8_t> &plain);
   bool mic_ok(const uint8_t *eapol, size_t len, const uint8_t *key = nullptr);
-  void add_mic(std::vector<uint8_t> &eapol, const uint8_t *key = nullptr);
+  bool add_mic(std::vector<uint8_t> &eapol, const uint8_t *key = nullptr);
 
   StaDevice &_dev;
   Logger _log;
@@ -296,7 +304,8 @@ private:
   uint64_t _install_at = 0;
   uint8_t _gtk[32] = {};
   unsigned _gtk_len = 0, _gtk_index = 1;
-  std::vector<uint8_t> _rsn_ie, _join_rsnxe;
+  std::vector<uint8_t> _rsn_ie, _join_rsnxe, _legacy_ie;
+  uint64_t _tkip_rx[2][17] = {}, _tkip_group_rsc = 0;
   bool matches_rsnxe(const std::vector<uint8_t> &key_data) const;
 
   std::deque<std::vector<uint8_t>> _addba_answers;

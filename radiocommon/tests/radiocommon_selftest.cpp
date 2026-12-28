@@ -16,10 +16,18 @@
 #include "wifi_scan_policy.h"
 #include "wifi_sta.h"
 #include "ccmp.h"
+#include "crypto.h"
 
 struct StationNegotiationTest final : StaDevice {
   StaParams params{};
-  bool allow_gcmp = true;
+  bool allow_gcmp = true, allow_tkip = false;
+  unsigned installed = 0;
+  bool sta_tkip() const override { return allow_tkip; }
+  bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *, sta_rsn::Pairwise suite) override {
+    if (!allow_tkip || suite != sta_rsn::Pairwise::Tkip || id != (group ? 1u : 0u)) return false;
+    ++installed;
+    return true;
+  }
   bool sta_join(const StaParams &) override { return false; }
   bool sta_associated(uint16_t, uint8_t) override { return false; }
   void sta_join_update(const StaParams &) override {}
@@ -40,6 +48,84 @@ struct StationNegotiationTest final : StaDevice {
   bool sta_remove_rx_ba(unsigned) override { return false; }
   void sta_leave() override {}
   const StaParams &sta_params() const override { return params; }
+
+  void check_wpa() {
+    using Profile = sta_wpa::Profile;
+    WifiStation s(*this, [](const std::string &) {});
+    s._beacon_seen = true;
+    s._cfg.passphrase = "fixture-pass";
+    s._cfg.legacy = Profile::WpaTkip;
+    std::vector<uint8_t> ap(36);
+    ap[34] = 0x10;
+    auto ie = sta_wpa::association(2, 2);
+    ap.insert(ap.end(), ie.begin(), ie.end());
+    s.parse(ap.data(), ap.size());
+    assert(!s.choose_akm().empty()); // firmware without TKIP
+    allow_tkip = true;
+    s._cfg.legacy = Profile::WpaCcmp;
+    assert(!s.choose_akm().empty()); // cannot silently switch from AES
+    s._cfg.legacy = Profile::WpaTkip;
+    assert(s.choose_akm().empty() && s.wpa1() && s.tkip() && s.key_version() == 1 && s._rsn_ie == ie);
+    auto different = ie;
+    different.back() = 1;
+    assert(!sta_wpa::authenticated_ie(different.data(), different.size(), true, s._legacy_ie));
+
+    // Offline WPA pairwise + group exchange. No TAP or radio is opened.
+    s._state = WifiStation::State::Handshake;
+    s._now = 1;
+    std::vector<uint8_t> msg(99);
+    msg[0] = 1;
+    msg[1] = 3;
+    msg[3] = 95;
+    msg[4] = 254;
+    msg[6] = 0x89;
+    msg[8] = 32;
+    msg[16] = 1;
+    msg[17] = 17;
+    s.handle_eapol(msg.data(), msg.size(), false);
+    assert(s._ptk_ready && sent.size() == 32 + 99 + ie.size() && sent[36] == 254);
+    assert(sent[40] == 32 && !std::memcmp(&sent[131], ie.data(), ie.size()));
+    assert(s.mic_ok(&sent[32], sent.size() - 32));
+    msg[3] += static_cast<uint8_t>(ie.size());
+    msg[5] = 1;
+    msg[6] = 0xc9;
+    msg[16] = 2;
+    msg[98] = static_cast<uint8_t>(ie.size());
+    msg.insert(msg.end(), ie.begin(), ie.end());
+    assert(s.add_mic(msg));
+    s.handle_eapol(msg.data(), msg.size(), false);
+    assert(sent.size() == 32 + 99 && sent[37] == 1 && sent[38] == 9);
+    s.tick(22000);
+    assert(installed == 1 && s._keys_installed && s._state == WifiStation::State::Handshake);
+    msg.assign(99, 0);
+    msg[0] = 1;
+    msg[1] = 3;
+    msg[3] = 127;
+    msg[4] = 254;
+    msg[5] = 3;
+    msg[6] = 0x91;
+    msg[8] = 32;
+    msg[16] = 3;
+    msg[49] = 42;
+    msg[98] = 32;
+    const uint8_t fixture[32] = {1, 2, 3, 4};
+    std::vector<uint8_t> wrapped;
+    assert(crypto::wpa1_key_data(s._ptk + 16, &msg[49], fixture, 32, wrapped));
+    msg.insert(msg.end(), wrapped.begin(), wrapped.end());
+    assert(s.add_mic(msg));
+    s.handle_eapol(msg.data(), msg.size(), true);
+    assert(s._state == WifiStation::State::Running && installed == 2 && !std::memcmp(s._gtk, fixture, 32));
+    assert(device_encrypt && sent[37] == 3 && sent[38] == 0x11);
+    s.handle_eapol(msg.data(), msg.size(), true);
+    assert(installed == 2);
+    s._cfg.legacy = Profile::RsnCcmpAllowTkipGroup;
+    ap.resize(36);
+    ap.insert(ap.end(), {48, 20, 1, 0, 0, 15, 172, 2, 1, 0, 0, 15, 172, 4, 1, 0, 0, 15, 172, 2, 0, 0});
+    s.parse(ap.data(), ap.size());
+    assert(s.choose_akm().empty() && !s.tkip() && s._rsn_ie[7] == 2 && s._rsn_ie[13] == 4);
+    allow_tkip = false;
+    std::puts("PASS: WPA/TKIP pairwise and group handshake; mixed CCMP/TKIP selection");
+  }
 
   void check_static_wep() {
     WifiStation s(*this, [](const std::string &) {});
@@ -116,6 +202,7 @@ struct StationNegotiationTest final : StaDevice {
 
   void run() {
     check_static_wep();
+    check_wpa();
     using Akm = WifiStation::Akm;
     WifiStation s(*this, [](const std::string &) {});
     s._beacon_seen = true;

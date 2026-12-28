@@ -31,6 +31,7 @@ public:
   /* What association agreed on (HT/VHT/width), before sta_associated. */
   virtual void sta_join_update(const StaParams &p) = 0;
   virtual bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) = 0;
+  virtual bool sta_tkip() const { return false; }
   virtual bool sta_gcmp() const { return false; }
   virtual bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *key, sta_rsn::Pairwise suite) {
     return suite == sta_rsn::Pairwise::Ccmp128 && sta_set_key(group, id, key);
@@ -96,6 +97,10 @@ public:
   void sta_join_update(const StaParams &p) override { _dev.sta_join_update(p); }
   bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) override {
     return _dev.sta_set_key(group, key_index, key);
+  }
+  bool sta_tkip() const override {
+    if constexpr (requires { _dev.sta_tkip(); }) return _dev.sta_tkip();
+    return false;
   }
   bool sta_gcmp() const override {
     if constexpr (requires { _dev.sta_gcmp(); }) return _dev.sta_gcmp();
