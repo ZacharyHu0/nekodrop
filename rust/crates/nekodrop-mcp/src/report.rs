@@ -488,7 +488,7 @@ pub fn render(s: &Value) -> String {
         let _ = writeln!(out, "最近 60 分钟，本次会话内；列出 {} 条。窗口内因篇幅省略：计数采样 {}，无线状态 {}，发现事件 {}。容量截断：{}。\n",
             radio_rows.len(), count("samples_omitted"), count("transitions_omitted"),
             count("discovery_omitted"), evidence["capacity_truncated"].as_bool().unwrap_or(false));
-        out.push_str("rx / tx 为网卡计数，awdl 为对端数及收发计数，sta 为联网侧计数。累计值不是新增错误数，重启后可能归零。rx_rearm 表示尝试恢复接收，rx_reset 表示开始重置，rx_recovered 仅表示重置流程成功，不代表已重新发现设备。looking 的开关用 1 / 0 表示开 / 关。\n");
+        out.push_str("rx / tx 为网卡计数，awdl 为对端数及收发计数，sta 为联网侧计数。累计值不是新增错误数，重启后可能归零。rx_rearm 表示尝试恢复接收，rx_reset 表示开始重置，rx_recovered 仅表示重置流程成功，不代表已重新发现设备。discover_local_block 表示本机拒绝访问，discover_refused 表示连接被拒绝，discover_timeout 表示等候应答超时。looking 的开关用 1 / 0 表示开 / 关。\n");
         if !radio_rows.iter().any(|row| matches!(row["kind"].as_str(), Some("rx" | "tx" | "awdl" | "sta"))) {
             out.push_str("\n本窗口没有采集到无线计数，不能据此判断收发为零。\n");
         }

@@ -47,7 +47,8 @@ fn classify(s: &str) -> Option<&'static str> {
             | "rx_ba_restore_failed"
             | "fw_nvm_or_boot_failed",
         ) => return Some("radio"),
-        Some("mdns_host_unreachable") => return Some("connection"),
+        Some("discover_local_block") => return Some("permission"),
+        Some("mdns_host_unreachable" | "discover_refused" | "discover_unanswered") => return Some("connection"),
         Some("ble_beacon_timeout" | "sta_dhcp_timeout" | "pipe_timeout" | "discover_timeout") => return Some("timeout"),
         _ => {}
     }
@@ -96,8 +97,8 @@ fn bounded(text: &str) -> &str {
     &text[..n]
 }
 fn subsystem(s: &str) -> Option<&'static str> {
-    if s.contains("does not answer yet:") && s.contains("timed out") {
-        return Some("discover_timeout");
+    if let Some(kind) = nekodrop_mcp::radio::discover_kind(s) {
+        return Some(kind);
     }
     if s.contains("mdns:") && s.contains("[winerror 10065]") {
         return Some("mdns_host_unreachable");
@@ -596,6 +597,9 @@ fn subsystem_signals() {
         assert_eq!(signal(line), Some(label));
         assert!(category(line).is_some());
     }
+    let denied = "a receiver at private does not answer yet: (os error 10013); this PC refused the connection itself";
+    assert_eq!(signal(denied), Some("discover_local_block"));
+    assert_eq!(category(denied), Some("permission"));
     assert_eq!(signal("timeout secret"), None);
     assert_eq!(category("mtkradio: tx: 2805 acked, 11 failed"), None);
     assert_eq!(

@@ -19,6 +19,7 @@ const TRANSITIONS: &[&str] = &[
     "looking",
     "unwilling",
     "discover_timeout",
+    "discover_local_block",
     "discover_refused",
     "discover_unanswered",
     "beacon_no_answer",
@@ -303,6 +304,29 @@ fn awdl(at: u64, line: &str) -> Option<Point> {
     Some(p)
 }
 
+// Inspect only the error detail, not numbers in the receiver address.
+// looking.rs appends "this PC refused..." for local PermissionDenied.
+pub fn discover_kind(line: &str) -> Option<&'static str> {
+    let (_, detail) = line.split_once("does not answer yet:")?;
+    let detail = detail.to_ascii_lowercase();
+    let code = |n: &str| {
+        detail
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|x| x == n)
+    };
+    Some(
+        if code("10013") || detail.contains("this pc refused the connection itself") {
+            "discover_local_block"
+        } else if code("10061") || detail.contains("connection refused") {
+            "discover_refused"
+        } else if code("10060") || detail.contains("timed out") {
+            "discover_timeout"
+        } else {
+            "discover_unanswered"
+        },
+    )
+}
+
 fn discovery(at: u64, event: &str, data: &Value, line: &str) -> Option<Point> {
     let kind = match event {
         "protocol.started" => "airdrop_started",
@@ -315,15 +339,7 @@ fn discovery(at: u64, event: &str, data: &Value, line: &str) -> Option<Point> {
             "looking" => "looking",
             _ => return None,
         },
-        "protocol.log" if line.contains("does not answer yet:") => {
-            if line.contains("timed out") {
-                "discover_timeout"
-            } else if line.contains("10061") || line.contains("refused") {
-                "discover_refused"
-            } else {
-                "discover_unanswered"
-            }
-        }
+        "protocol.log" if line.contains("does not answer yet:") => discover_kind(line)?,
         "protocol.log" if line.contains("Bluetooth beacon re-pulsed") => {
             if line.contains("(no_answer)") {
                 "beacon_no_answer"
@@ -560,6 +576,26 @@ mod tests {
         assert_eq!(r["tap_failed"], 1);
         assert!(parse(1, "radio: rx: secret frames, 1 awdl").is_none());
         assert!(parse(1, "radio: test-rx: 440 frames").is_none());
+    }
+
+    #[test]
+    fn local_access_denial_is_not_remote_refusal() {
+        for (detail, expected) in [
+            ("access denied (os error 10013)", "discover_local_block"),
+            (
+                "denied; this PC refused the connection itself",
+                "discover_local_block",
+            ),
+            ("connection refused (os error 10061)", "discover_refused"),
+            ("timed out", "discover_timeout"),
+            ("refused by an unknown component", "discover_unanswered"),
+            ("code 100610", "discover_unanswered"),
+        ] {
+            let msg = format!("a receiver at private:10061 does not answer yet: {detail}");
+            let p = discovery(12, "protocol.log", &Value::Null, &msg).unwrap();
+            assert_eq!(p.kind, expected);
+            assert!(!p.value(12).to_string().contains("private"));
+        }
     }
 
     #[test]
