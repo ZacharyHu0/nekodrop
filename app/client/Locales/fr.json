@@ -666,7 +666,7 @@
   "wifi.unsupported.tkip": "Cet adaptateur ne peut pas utiliser TKIP sur ce réseau",
   "wifi.unsupported.wep": "Connectez-vous d’abord à ce réseau WEP ou WPA dans Windows",
   "wifi.unsupported.enterprise": "Connectez-vous au réseau de l’entreprise ou du campus dans Windows avant de passer en mode simultané. Un profil 802.1X de confiance est requis.",
-  "wifi.unsupported.wapi": "Ce réseau ne propose pas de méthode WAPI-PSK compatible.",
+  "wifi.unsupported.wapi": "Aucune méthode WAPI-PSK ni aucun profil WAPI-CERT compatible. Contactez votre administrateur réseau.",
   "wifi.unsupported.fix": ". Vous pouvez aussi utiliser le mode à la demande.",
   "ls.on": "Activer LocalSend (le même réseau)",
   "ls.onHint": "Envoyer et recevoir des téléphones et des ordinateurs qui fonctionnent LocalSend (Android, iPhone, Mac, Windows, Linux) sur le même réseau Wi-Fi ou local. Utilisez le port TCP / UDP 53317.",

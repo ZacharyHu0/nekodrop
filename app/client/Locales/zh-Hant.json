@@ -666,7 +666,7 @@
   "wifi.unsupported.tkip": "此網卡無法使用該網路的 TKIP 加密",
   "wifi.unsupported.wep": "請先在 Windows 中連線至此 WEP 或 WPA 網路",
   "wifi.unsupported.enterprise": "請先在 Windows 中連線至此企業或校園網路，再切換至同時模式。需使用受信任的 802.1X 設定檔。",
-  "wifi.unsupported.wapi": "此網路未提供可用的 WAPI-PSK 驗證。",
+  "wifi.unsupported.wapi": "無可用的 WAPI-PSK 認證或相符的 WAPI-CERT 設定檔。請聯絡網路管理員。",
   "wifi.unsupported.fix": "。也可以使用按需模式。",
   "ls.on": "啟用 LocalSend 互傳（同區域網）",
   "ls.onHint": "和裝了 LocalSend 的手機、電腦互傳（安卓、iPhone、Mac、Windows、Linux 都行），需要在同一個 Wi-Fi 或區域網裡。使用 TCP / UDP 53317 埠。",

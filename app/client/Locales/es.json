@@ -666,7 +666,7 @@
   "wifi.unsupported.tkip": "El adaptador no puede usar TKIP en esta red",
   "wifi.unsupported.wep": "Conéctate primero a esta red WEP o WPA en Windows",
   "wifi.unsupported.enterprise": "Conéctate a la red de empresa o del campus en Windows antes de elegir el modo simultáneo. Se necesita un perfil 802.1X de confianza.",
-  "wifi.unsupported.wapi": "Esta red no ofrece un método WAPI-PSK compatible.",
+  "wifi.unsupported.wapi": "No hay un método WAPI-PSK compatible ni un perfil WAPI-CERT válido. Consulta al administrador de la red.",
   "wifi.unsupported.fix": ". También puedes usar el modo bajo demanda.",
   "ls.on": "Activar LocalSend (una red similar)",
   "ls.onHint": "Enviar y recibir desde teléfonos y computadoras que funcionan con LocalSend (Android, iPhone, Mac, Windows, Linux) en la misma red Wi-Fi o local.",
