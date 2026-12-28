@@ -317,6 +317,22 @@ bool WifiStation::start(const StaConfig &cfg, std::string &error) {
   return true;
 }
 
+void WifiStation::clear_link_keys(bool clear_master) {
+  const auto wipe = [](auto &bytes) {
+    for (volatile uint8_t &v : bytes) v = 0;
+  };
+  if (clear_master) wipe(_pmk);
+  wipe(_ptk);
+  wipe(_tptk);
+  wipe(_gtk);
+  wipe(_gtk_in_fw);
+  wipe(_igtk);
+  wipe(_igtk_in_fw);
+  _bip_gmac.clear();
+  _bip_id = 0;
+  _bip_ipn = _igtk_ipn = 0;
+}
+
 void WifiStation::stop() {
   _wep.clear();
   _cfg.wep.reset();
@@ -324,7 +340,7 @@ void WifiStation::stop() {
   _wapi.clear();
   _eap.close();
   _eap_ready = false;
-  std::memset(_pmk, 0, sizeof(_pmk));
+  clear_link_keys(true);
   if (_state == State::Idle) return;
   _tap.set_connected(false);
   _dev.sta_leave();
@@ -340,7 +356,7 @@ void WifiStation::reset_join_state() {
   _eap.close();
   _eap_ready = false;
   _eap_starts = 0;
-  if (!_cfg.eap_config.empty()) std::memset(_pmk, 0, sizeof(_pmk));
+  clear_link_keys(!_cfg.eap_config.empty());
   _ap_heard_us = _silence_probe_us = 0;
   _action_logged = 0;
   _ap_heard_running = false;
@@ -489,7 +505,7 @@ std::string WifiStation::choose_akm() {
           !has(12) || !_ap_mfpc || !_ap_mfpr || !_ap_bip_gmac256 ||
           _pairwise != Cipher::Gcmp256 || _group != Cipher::Gcmp256)
         return "WPA3-Enterprise 192-bit requires AKM 12, GCMP-256 and BIP-GMAC-256";
-      if (!_dev.sta_bip_gmac256()) return "this radio cannot install BIP-GMAC-256 keys";
+      if (!_dev.sta_host_bip() && !_dev.sta_bip_gmac256()) return "this radio cannot install BIP-GMAC-256 keys";
       _akm = Akm::Suite192;
       _pmf = true;
       _join_ap_ie = _ap_rsn_raw;
@@ -555,8 +571,12 @@ bool WifiStation::install_igtk() {
   if (!_pmf || !_igtk_valid) return true;
   const size_t bytes = suite192() ? 32 : 16;
   if (_igtk_in_fw_valid && std::memcmp(_igtk_in_fw, _igtk, bytes) == 0) return true;
-  if (!(suite192() ? _dev.sta_set_igtk256(_igtk_id, _igtk, _igtk_ipn)
+  if (suite192() && !_bip_gmac.set(_igtk, sta_rsn::Pairwise::Gcmp256)) return false;
+  if (!_dev.sta_host_bip() &&
+      !(suite192() ? _dev.sta_set_igtk256(_igtk_id, _igtk, _igtk_ipn)
                    : _dev.sta_set_igtk(_igtk_id, _igtk, _igtk_ipn))) return false;
+  _bip_ipn = _igtk_ipn;
+  _bip_id = _igtk_id;
   std::memcpy(_igtk_in_fw, _igtk, bytes);
   _igtk_in_fw_valid = true;
   return true;
@@ -984,6 +1004,41 @@ void WifiStation::send_assoc() {
   _dev.sta_transmit(f.data(), f.size(), mgmt_rate(), false);
 }
 
+// Broadcast deauth/disassoc uses a trailing MMIE, not a pairwise protection
+// header. Check A2, BSSID, key slot and monotonic IPN before consuming it.
+// This also covers raw management frames delivered alongside firmware RX.
+bool WifiStation::verify_group_mgmt(const uint8_t *f, size_t len) {
+  const size_t mic = suite192() ? 16 : 8;
+  if (!_pmf || !_keys_installed || !_igtk_in_fw_valid || !_bip_id ||
+      len < 26 + 10 + mic || len > 65535 || (f[0] != 0xa0 && f[0] != 0xc0) ||
+      (f[1] & 0x47) || (f[22] & 15) || !(f[4] & 1) ||
+      std::memcmp(f + 10, _cfg.bssid, 6) || std::memcmp(f + 16, _cfg.bssid, 6)) return false;
+  const auto *mmie = f + len - 10 - mic;
+  if (mmie[0] != 76 || mmie[1] != 8 + mic || le16(mmie + 2) != _bip_id) return false;
+  const auto ipn = le48(mmie + 4);
+  if (ipn <= _bip_ipn) return false;
+  std::vector<uint8_t> aad(len - 4, 0);
+  aad[0] = f[0];
+  aad[1] = f[1] & 0xc7; // retry, power management and more data masked
+  std::memcpy(aad.data() + 2, f + 4, 18);
+  std::memcpy(aad.data() + 20, f + 24, len - 24 - mic);
+  const auto *tag = f + len - mic;
+  if (suite192()) {
+    uint8_t nonce[12];
+    std::memcpy(nonce, f + 10, 6);
+    for (size_t i = 0; i < 6; ++i) nonce[6 + i] = mmie[9 - i];
+    if (!_bip_gmac.verify_gmac(nonce, aad.data(), aad.size(), tag)) return false;
+  } else {
+    uint8_t mac[16];
+    if (!wpa3::aes_cmac(_igtk_in_fw, aad.data(), aad.size(), mac)) return false;
+    volatile unsigned diff = 0;
+    for (size_t i = 0; i < mic; ++i) diff = diff | (mac[i] ^ tag[i]);
+    if (diff) return false;
+  }
+  _bip_ipn = ipn;
+  return true;
+}
+
 void WifiStation::handle_mgmt(const RxFrame &in) {
   RxFrame f = in;
   std::vector<uint8_t> clear;
@@ -1008,7 +1063,14 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
     if (sub == 0x80) _beacon_tsf = in.tsf;
     return;
   }
+  if (f.data[4] & 1) {
+    if (_state == State::Running && verify_group_mgmt(in.data, in.len))
+      fail("authenticated group disconnect, reason " + std::to_string(le16(in.data + 24)));
+    return;
+  }
   if (std::memcmp(f.data + 4, _addr.data(), 6) != 0) return;
+  if (sub == 0xd0 && _pmf && _keys_installed && f.len >= 25 && f.data[24] == 3 &&
+      !(in.data[1] & 0x40)) return;
   if (sub == 0xd0 && f.len >= 26 && _action_logged < 40) {
     _action_logged++;
     char b[128];

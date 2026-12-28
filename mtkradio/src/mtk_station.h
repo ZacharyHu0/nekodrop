@@ -43,8 +43,9 @@ public:
     _mfp = on;
     return true;
   }
-  /* Broadcast management frames' integrity (BIP) is not checked on the host. */
-  bool sta_set_igtk(unsigned, const uint8_t *, uint64_t) override { return true; }
+  // WifiStation authenticates the MMIE before acting on raw group frames.
+  bool sta_host_bip() const override { return true; }
+  bool sta_set_igtk(unsigned, const uint8_t *, uint64_t) override { return false; }
   bool sta_rate_control() override { return _fw_sta; }
   /* Data at the firmware's rate once the AP has its STA record. */
   bool sta_tlc() const override { return _fw_sta; }
