@@ -23,6 +23,7 @@
 #include "sta_device.h"
 #include "sta_eap.h"
 #include "sta_wep.h"
+#include "sta_wapi.h"
 #include "sta_wpa.h"
 #include "sta_mac_nat.h"
 #include "sta_tx_policy.h"
@@ -40,7 +41,7 @@ struct StaConfig {
   std::string eap_config;
   std::optional<sta_wep::Profile> wep;
   sta_wpa::Profile legacy = sta_wpa::Profile::None;
-  bool require_eap_sha256 = false;
+  bool require_eap_sha256 = false, require_wapi = false;
   bool require_sae = false, require_owe = false; /* preserve the selected network's authentication */
   bool windows_gcmp256 = false; /* require positive CCMP evidence before association */
   std::string tap;        /* TAP adapter name or GUID; empty: the first */
@@ -77,7 +78,7 @@ struct WifiBeacon {
   uint8_t _ap_group_cipher = 0;  /* RSN group cipher suite type (2 TKIP, 4 CCMP), 0 unknown */
   uint32_t _ap_akms = 0; /* bit n: AKM 00-0F-AC:n offered */
   uint16_t _ap_rsn_caps = 0;
-  std::vector<uint8_t> _ap_rsn_raw, _ap_rsnxe, _ap_wpa_raw;
+  std::vector<uint8_t> _ap_rsn_raw, _ap_rsnxe, _ap_wpa_raw, _ap_wapi_ie;
   bool _bad_rsnxe = false;
   uint16_t _ap_capab = 0, _beacon_int = 100;
   uint8_t _dtim = 1;
@@ -197,6 +198,7 @@ private:
     return _cfg.legacy != sta_wpa::Profile::None &&
            (_cfg.legacy != sta_wpa::Profile::RsnCcmpAllowTkipGroup || _ap_group_cipher == 2);
   }
+  bool wapi() const { return _akm == Akm::Wapi; }
   bool wep() const { return _akm == Akm::Wep; }
   bool enterprise() const { return _akm == Akm::Eap || _akm == Akm::EapSha256; }
   bool plain() const { return _akm == Akm::None; }
@@ -230,6 +232,7 @@ private:
   TapAdapter _tap;
   StaConfig _cfg;
   sta_wep::Session _wep;
+  sta_wapi::Session _wapi;
   std::vector<uint8_t> _wep_challenge;
   sta_eap::Peer _eap;
   bool _eap_ready = false;
@@ -255,7 +258,7 @@ private:
   unsigned _action_logged = 0; /* the AP's action frames, logged for the first few */
 
   /* Key management: AKM suite type in 00-0F-AC (0 = none, an open network). */
-  enum class Akm : uint8_t { None = 0, Eap = 1, Psk = 2, EapSha256 = 5, PskSha256 = 6, Sae = 8, Owe = 18, Wep = 255 };
+  enum class Akm : uint8_t { None = 0, Eap = 1, Psk = 2, EapSha256 = 5, PskSha256 = 6, Sae = 8, Owe = 18, Wapi = 254, Wep = 255 };
   Akm _akm = Akm::Psk;
   // Fixed at join. Subsequent beacons must not change the negotiated key lengths.
   sta_rsn::Pairwise _pairwise = sta_rsn::Pairwise::Ccmp128, _group = sta_rsn::Pairwise::Ccmp128;
