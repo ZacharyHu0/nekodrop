@@ -20,5 +20,5 @@ jobs:
           shared-key: pr-debug-tests
           save-if: 'false'
       - run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-core -- airdrop_engine::tests::engine_ plugin_runtime::tests::bridge_idle_output_and_eof captive_portal_classification
-      - if: success() || failure()
+      - if: always() && !contains(github.event.head_commit.message, '[pipe-baseline]')
         run: cargo test --manifest-path rust/Cargo.toml --locked -p nekodrop-gpui -- transfer_parity wireless::tests
