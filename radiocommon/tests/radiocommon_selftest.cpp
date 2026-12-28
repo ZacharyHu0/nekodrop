@@ -160,6 +160,55 @@ struct StationNegotiationTest final : StaDevice {
     assert(group192.size() == 32 && integrity192.size() == 32);
     for (unsigned i = 0; i < 32; ++i)
       assert(group192[i] == 64 + i && integrity192[i] == 96 + i);
+    // The configured test profile is not real XML. Only the final valid
+    // unicast Identity request below should reach the Windows session opener.
+    Bytes request = {0xaa,0xaa,3,0,0,0,0x88,0x8e,2,0,0,5,1,11,0,5,1};
+    uint8_t other[] = {2,0,0,0,0,3};
+    s.deliver(s._addr.data(), s._cfg.bssid, request.data(), request.size(), false);
+    s.deliver(s._addr.data(), other, request.data(), request.size(), true);
+    s.deliver(other, s._cfg.bssid, request.data(), request.size(), true);
+    request.back() = 13;
+    s.deliver(s._addr.data(), s._cfg.bssid, request.data(), request.size(), true);
+    request.back() = 1;
+    assert(s._state == WifiStation::State::Running && !s._reauth_until && s._eap_ready);
+
+    // Simulate the provider boundary only. Send a protected Identity reply,
+    // leave the data path open and postpone any PTK exchange until success.
+    s._reauth_until = s._now + 30000000;
+    s._eap_ready = false;
+    Bytes response = {2,0,0,6,2,11,0,6,1,'x'};
+    s.eap_result(sta_eap::Peer::Action::Reply, response);
+    assert(device_encrypt && (sent[1] & 0x40) && Bytes(sent.begin()+32,sent.end()) == response);
+    m1[16] = 3;
+    s.handle_eapol(m1.data(),m1.size(),true);
+    assert(!s._rekey && s._replay[7] == 2 && s._keys_installed);
+    s.eap_result(sta_eap::Peer::Action::Accepted, {});
+    assert(s._eap_ready && s._reauth_until && !s._rekey);
+    s.handle_eapol(m1.data(),m1.size(),true);
+    assert(device_encrypt && s._rekey && s._replay[7] == 3 && s._keys_installed);
+    assert(!std::memcmp(s._ptk,ptk.data(),88) && s.mic_ok(sent.data()+32,sent.size()-32));
+    // Reuse the independent fixture key material solely for the wrapped GTK.
+    for (unsigned i = 0; i < 32; ++i) s._snonce[i] = uint8_t(i+32);
+    assert(s.derive_ptk(s._anonce, s._tptk));
+    auto refresh = m3;
+    refresh[16] = 4;
+    assert(s.add_mic(refresh));
+    s.handle_eapol(refresh.data(),refresh.size(),true);
+    assert(device_encrypt && sent[48] == 4 && s._install_at && s._reauth_until);
+    s.tick(44000);
+    assert(!s._rekey && !s._reauth_until && s._state == WifiStation::State::Running);
+    s.deliver(s._addr.data(), s._cfg.bssid, request.data(), request.size(), true);
+    assert(s._state == WifiStation::State::Failed && !s._keys_installed);
+    for (bool accepted : {false,true}) {
+      s._state = WifiStation::State::Running;
+      s._keys_installed = true;
+      s._pmk[0] = 3;
+      s._eap_ready = accepted;
+      s._reauth_until = s._now + 100;
+      s.tick(s._reauth_until);
+      assert(s._state == WifiStation::State::Failed && !s._reauth_until && !s._pmk[0]);
+    }
+    std::puts("PASS: 802.1X protected reauthentication, PTK handover, timeout and profile rejection");
     allow_gmac = false;
     std::puts("PASS: WPA3-Enterprise 192-bit RSN, EAPOL SHA384, AES256 wrap and BIP-GMAC-256");
   }
