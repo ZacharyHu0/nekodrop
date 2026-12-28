@@ -15,7 +15,7 @@ pub struct WlanNetwork {
     pub channel: i32,
     pub security: String,
     pub windows_gcmp256: bool,
-    pub eap_machine: Option<String>,
+    pub eap_profile: Option<EapProfile>,
     pub wep: Option<StaticWep>,
     pub windows_wpa: Option<WindowsWpa>,
     pub passphrase: Option<String>,
@@ -264,9 +264,16 @@ fn static_wep(xml: &str, ssid: &str, auth: u32, cipher: u32) -> Option<StaticWep
     Some(StaticWep { shared: auth == 2, index, key })
 }
 
-// Only inherit noninteractive machine policy from the current Windows association.
-// Never reinterpret a user profile as machine authentication or export EAP user data.
-fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
+#[derive(Clone)]
+pub struct EapProfile {
+    config: String,
+    // None is machine authentication, never a fallback for a missing user.
+    logon: Option<u64>,
+}
+
+// Only inherit the Windows association. No profile identity, account password,
+// opaque user blob or private key is imported into the station config.
+fn enterprise_eap(xml: &str, ssid: &str, auth: u32, console: Option<u64>) -> Option<EapProfile> {
     let one_x = element(xml, "OneX")?;
     let config = element(one_x, "EAPConfig")?.trim();
     let method = element(config, "EapMethod")?;
@@ -276,7 +283,6 @@ fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
             (6, "WPA2") | (11, "WPA3ENT") | (8, "WPA3ENT192" | "WPA3"))
         || (auth == 8 && (method_type.trim() != "13" || value(xml, "encryption")?.trim() != "GCMP256"))
         || value(xml, "useOneX")? != "true"
-        || value(one_x, "authMode")? != "machine"
         || !matches!(method_type.trim(), "13" | "21" | "25")
         || !matches!(value(method, "AuthorId").as_deref().map(str::trim), None | Some("0" | "311"))
         || value(method, "VendorId").is_some_and(|v| v.trim() != "0")
@@ -290,6 +296,20 @@ fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
     {
         return None;
     }
+    let logon = match value(one_x, "authMode")?.trim() {
+        "machine" => None,
+        "user" | "machineOrUser" => {
+            // For tunneled passwords, only the profile's own Windows sign-in
+            // method is permitted. Other credentials require interactive UI.
+            if method_type.trim() != "13"
+                && !value(config, "UseWinLogonCredentials").is_some_and(|v| v.trim() == "true")
+            {
+                return None;
+            }
+            Some(console.filter(|v| *v != 0)?)
+        }
+        _ => return None,
+    };
     // Do not broaden the server trust configured for TLS, PEAP or TTLS.
     let validation = element(config, "ServerValidation")?;
     let names = value(validation, "ServerNames").or_else(|| value(validation, "ServerName"))?;
@@ -302,12 +322,17 @@ fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
     {
         return None;
     }
-    Some(config.to_owned())
+    Some(EapProfile { config: config.to_owned(), logon })
+}
+
+#[cfg(test)]
+fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<EapProfile> {
+    enterprise_eap(xml, ssid, auth, None)
 }
 
 /// Preflight only. A shared key lets the radio check the AP for CCMP or GCMP.
 pub fn unjoinable(n: &WlanNetwork) -> Option<&'static str> {
-    if n.wep.is_some() || n.open || n.passphrase.is_some() || n.psk_hex.is_some() || n.eap_machine.is_some() {
+    if n.wep.is_some() || n.open || n.passphrase.is_some() || n.psk_hex.is_some() || n.eap_profile.is_some() {
         return None;
     }
     Some(match n.security.as_str() {
@@ -357,7 +382,7 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
     let mut text=format!("ssid={}\r\nbssid={}\r\nchannel={}\r\ntap={tap}\r\nba={ba}\r\ntap_writers={ba}\r\nhe={}\r\n",n.ssid,n.bssid,n.channel,he as u8);
     match n.security.as_str() {
         "wapi-psk" => {
-            if n.open || n.wep.is_some() || n.windows_wpa.is_some() || n.eap_machine.is_some()
+            if n.open || n.wep.is_some() || n.windows_wpa.is_some() || n.eap_profile.is_some()
                 || n.windows_gcmp256 || n.passphrase.is_some() == n.psk_hex.is_some()
                 || n.passphrase.as_ref().is_some_and(|p| !(8..=63).contains(&p.len()))
                 || n.psk_hex.as_ref().is_some_and(|k| k.len() != 64 || !k.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -371,7 +396,7 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
         _ => {}
     }
     if let Some(policy) = n.windows_wpa {
-        if n.open || n.wep.is_some() || n.eap_machine.is_some() || n.windows_gcmp256
+        if n.open || n.wep.is_some() || n.eap_profile.is_some() || n.windows_gcmp256
             || (n.passphrase.is_none() && n.psk_hex.is_none())
         {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -386,14 +411,15 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
     }
     if let Some(wep) = &n.wep {
         if n.security != "WEP" || n.open || n.passphrase.is_some() || n.psk_hex.is_some()
-            || n.windows_gcmp256 || n.eap_machine.is_some() || wep.index > 3
+            || n.windows_gcmp256 || n.eap_profile.is_some() || wep.index > 3
             || !matches!(wep.key.len(), 5 | 13)
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let auth = if wep.shared { 'S' } else { 'O' };
         text += &format!("wep_static={auth}:{}:{}\r\n", wep.index, hex::encode(&wep.key));
-    } else if let Some(config) = n.eap_machine.as_deref() {
+    } else if let Some(profile) = n.eap_profile.as_ref() {
+        let config = &profile.config;
         use std::fmt::Write;
         if n.open || n.passphrase.is_some() || n.psk_hex.is_some()
             || !matches!(n.security.as_str(), "WPA2-Enterprise" | "WPA3-Enterprise" | "WPA3-Enterprise-192")
@@ -410,7 +436,11 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
         } else if n.security == "WPA3-Enterprise" {
             text.push_str("require_eap_sha256=1\r\n");
         }
-        text.push_str("eap_machine_hex=");
+        match profile.logon {
+            Some(0) => return Err(io::ErrorKind::InvalidInput.into()),
+            Some(id) => write!(text, "eap_user_hex={id:016x}:").unwrap(),
+            None => text.push_str("eap_machine_hex="),
+        }
         for byte in config.bytes() {
             write!(text, "{byte:02x}").unwrap();
         }
@@ -716,7 +746,7 @@ fn wlan_machine_eap_requires_matching_windows_policy() {
         let n = WlanNetwork {
             ssid: "Office".into(),
             security: "WPA2-Enterprise".into(),
-            eap_machine: Some(machine_eap(&machine, "Office", 6).unwrap()),
+            eap_profile: Some(machine_eap(&machine, "Office", 6).unwrap()),
             ..Default::default()
         };
         assert_eq!(unjoinable(&n), None);
@@ -727,7 +757,7 @@ fn wlan_machine_eap_requires_matching_windows_policy() {
     let ent = xml.replace(">WPA2<", ">WPA3ENT<");
     let n = WlanNetwork {
         security: "WPA3-Enterprise".into(),
-        eap_machine: Some(machine_eap(&ent, "Office", 11).unwrap()),
+        eap_profile: Some(machine_eap(&ent, "Office", 11).unwrap()),
         ..Default::default()
     };
     assert!(sta_text(&n, "tap", false, false, "").unwrap().contains("require_eap_sha256=1"));
@@ -737,7 +767,7 @@ fn wlan_machine_eap_requires_matching_windows_policy() {
     let strong = xml.replace(">WPA2</authentication>", ">WPA3ENT192</authentication><encryption>GCMP256</encryption>");
     let mut network = WlanNetwork {
         security: "WPA3-Enterprise-192".into(),
-        eap_machine: Some(machine_eap(&strong, "Office", 8).unwrap()),
+        eap_profile: Some(machine_eap(&strong, "Office", 8).unwrap()),
         windows_gcmp256: true,
         ..Default::default()
     };
@@ -753,6 +783,40 @@ fn wlan_machine_eap_requires_matching_windows_policy() {
         ("radius.example", ""), ("<Config>", "<Config><Password>test</Password>")] {
         assert!(machine_eap(&xml.replace(from, to), "Office", 6).is_none());
     }
+}
+
+#[test]
+fn wlan_user_eap_keeps_the_explicit_windows_logon_policy() {
+    let xml = "<WLANProfile><SSID><name>Campus</name></SSID><authentication>WPA2</authentication>
+        <useOneX>true</useOneX><OneX><authMode>user</authMode><EAPConfig>
+        <EapHostConfig><EapMethod><Type>13</Type><AuthorId>0</AuthorId></EapMethod>
+        <Config><ServerValidation><ServerNames>radius.example</ServerNames>
+        <TrustedRootCA>0011223344556677889900112233445566778899</TrustedRootCA>
+        </ServerValidation></Config></EapHostConfig></EAPConfig></OneX></WLANProfile>";
+    let parse = |x: &str, id: Option<u64>| enterprise_eap(x, "Campus", 6, id);
+    for mode in ["user", "machineOrUser"] {
+        let xml = xml.replace(">user<", &format!(">{mode}<"));
+        assert!(parse(&xml, None).is_none());
+        assert!(parse(&xml, Some(0)).is_none());
+        for method in ["13", "21", "25"] {
+            let mut profile = xml.replace(">13<", &format!(">{method}<"));
+            if method != "13" {
+                assert!(parse(&profile, Some(7)).is_none());
+                profile = profile.replace("</Config>", "<UseWinLogonCredentials>true</UseWinLogonCredentials></Config>");
+            }
+            let eap = parse(&profile, Some(7)).unwrap();
+            let network = WlanNetwork {
+                security: "WPA2-Enterprise".into(), eap_profile: Some(eap), ..Default::default()
+            };
+            let text = sta_text(&network, "tap", false, false, "").unwrap();
+            assert!(text.contains("eap_user_hex=0000000000000007:"));
+            assert!(!text.contains("eap_machine_hex") && !text.contains("passphrase="));
+            assert!(parse(&profile.replace("radius.example", ""), Some(7)).is_none());
+            assert!(parse(&profile.replace("</Config>", "<UserData>ignored</UserData></Config>"), Some(7)).is_none());
+        }
+    }
+    let machine = xml.replace(">user<", ">machine<");
+    assert!(parse(&machine, Some(7)).unwrap().logon.is_none());
 }
 
 #[test]
@@ -820,9 +884,22 @@ pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetw
                 }
             }
             if read_key && matches!((auth, cipher), (6 | 11, 4 | 8 | 9) | (8, 9)) {
-                n.eap_machine = get_profile(i, &name(&b[8..520]), false)
-                    .ok()
-                    .and_then(|xml| machine_eap(&xml, &n.ssid, auth));
+                let before = crate::wlan_user_data::console_logon();
+                n.eap_profile = get_profile(i, &name(&b[8..520]), false).ok().and_then(|xml| {
+                    let profile = enterprise_eap(&xml, &n.ssid, auth, before)?;
+                    if profile.logon.is_some() {
+                        // A fast user switch, roam or profile change must not authorize
+                        // this association in a different user's session.
+                        let active = query(i, 7).ok()?;
+                        if active.len() < 604 || word(&active) != 1 || active[8..566] != b[8..566]
+                            || active[596..604] != b[596..604]
+                            || crate::wlan_user_data::console_logon() != before
+                        {
+                            return None;
+                        }
+                    }
+                    Some(profile)
+                });
             }
             let wpa = WindowsWpa::current(auth, cipher);
             if read_key && (can_read_personal_key(auth, cipher) || wpa.is_some()) {

@@ -573,6 +573,9 @@ void test_tls_provider() {
     </t:EapType></b:Eap></Config>
   </EapHostConfig>)xml";
   assert(sta_eap::profile_method(xml) == 13);
+  assert(sta_eap::profile_method(xml, true) == 13);
+  assert(sta_eap::profile_method(xml, true, true) == 13);
+  assert(sta_eap::profile_method(xml, false, true) == 13);
   std::puts("Windows EAPHost converted the TLS fixture");
 
   const std::string host = R"xml(<EapHostConfig xmlns="http://www.microsoft.com/provisioning/EapHostConfig"
@@ -599,6 +602,8 @@ void test_tls_provider() {
     </p:EapType></b:Eap></Config>
   </EapHostConfig>)xml";
   assert(sta_eap::profile_method(peap) == 25);
+  assert(sta_eap::profile_method(peap, true) == 25);
+  assert(!sta_eap::profile_method(peap, true, true));
   std::puts("Windows EAPHost converted the PEAP-MSCHAPv2 fixture");
 
   auto ttls = host + R"xml(
@@ -617,10 +622,21 @@ void test_tls_provider() {
     </EapTtls></Config>
   </EapHostConfig>)xml";
   assert(sta_eap::profile_method(ttls) == 21);
+  assert(sta_eap::profile_method(ttls, true) == 21);
+  assert(!sta_eap::profile_method(ttls, true, true));
+  std::puts("PASS: EAPHost machine/user TLS, PEAP, TTLS; 192-bit TLS-only policy");
   std::puts("Windows EAPHost converted the TTLS fixture");
 }
 
 void test_enterprise_peer() {
+  uint64_t binding = 0;
+  std::string config;
+  for (auto bad : {"1:aa", "0000000000000000:11", "0000000000000007:g1", "0000000000000007:1",
+                   "0000000000000007:", "000000000000000X:11"})
+    assert(!sta_eap::parse_user_profile(bad, binding, config));
+  assert(!binding && config.empty());
+  assert(sta_eap::parse_user_profile("0000000000000007:abcd", binding, config));
+  assert(binding == 7 && config == "abcd");
   uint8_t identity[] = {2, 0, 0, 5, 1, 3, 0, 5, 1};
   assert(sta_eap::valid_request(identity, sizeof(identity)));
   assert(!sta_eap::valid_request(identity, sizeof(identity) - 1));

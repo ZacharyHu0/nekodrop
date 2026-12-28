@@ -181,14 +181,17 @@ bool StaConfig::load(const std::string &path, std::string &error) {
       profile.length = static_cast<unsigned>((v.size() - 4) / 2);
       if (!parse_hex(v.substr(4), profile.key.data(), profile.length)) return false;
     }
-    else if (k == "eap_machine_hex") {
-      if (v.empty() || v.size() > 131072 || (v.size() & 1) ||
-          v.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+    else if (k == "eap_machine_hex" || k == "eap_user_hex") {
+      std::string encoded = v;
+      if (!eap_config.empty() || (k == "eap_user_hex" &&
+          !sta_eap::parse_user_profile(v, eap_logon, encoded)) ||
+          encoded.empty() || encoded.size() > 131072 || (encoded.size() & 1) ||
+          encoded.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
         error = "invalid EAP configuration";
         return false;
       }
-      eap_config.resize(v.size() / 2);
-      if (!parse_hex(v, reinterpret_cast<uint8_t *>(eap_config.data()), eap_config.size())) return false;
+      eap_config.resize(encoded.size() / 2);
+      if (!parse_hex(encoded, reinterpret_cast<uint8_t *>(eap_config.data()), eap_config.size())) return false;
     }
     else if (k == "require_suite192") require_suite192 = v == "1";
     else if (k == "require_eap_sha256") require_eap_sha256 = v == "1";
@@ -356,6 +359,7 @@ void WifiStation::reset_join_state() {
   _eap.close();
   _eap_ready = false;
   _eap_starts = 0;
+  _next_logon_check = 0;
   clear_link_keys(!_cfg.eap_config.empty());
   _ap_heard_us = _silence_probe_us = 0;
   _action_logged = 0;
@@ -1200,7 +1204,7 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
       _state = State::Handshake;
       _replay_valid = false;
       if (enterprise()) {
-        if (!_eap.begin(_cfg.eap_config, suite192())) return fail("Windows could not start this 802.1X profile");
+        if (!_eap.begin(_cfg.eap_config, suite192(), _cfg.eap_logon)) return fail("Windows could not start this 802.1X profile");
         _eap_starts = 1;
         send_eapol({2, 1, 0, 0}, false);
       }
@@ -1999,6 +2003,8 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
       send_eapol(reply, false);
       return;
     case sta_eap::Peer::Action::Accepted:
+      if (_cfg.eap_logon && !sta_eap::same_console_logon(_cfg.eap_logon))
+        return fail("the Windows console logon changed during 802.1X authentication");
       _eap_ready = true;
       _eap.close();
       _state_since = _now;
@@ -2242,6 +2248,12 @@ void WifiStation::tick(uint64_t now_us) {
   /* First tick after start() before _now was populated: anchor _state_since so
    * Listening genuinely waits for a beacon instead of timing out immediately. */
   if (_state != State::Idle && _state_since == 0) _state_since = now_us;
+  if (_cfg.eap_logon && (_state == State::Handshake || _state == State::Running) &&
+      now_us >= _next_logon_check) {
+    _next_logon_check = now_us + 5000000;
+    if (!sta_eap::same_console_logon(_cfg.eap_logon))
+      return fail("the Windows logon for this 802.1X profile ended");
+  }
   /* TAP media watchdog: if writing to the TAP adapter starts failing (the
    * media state was dropped and Windows took the IP off the adapter),
    * re-assert "connected" so Windows runs DHCP again and the internet path

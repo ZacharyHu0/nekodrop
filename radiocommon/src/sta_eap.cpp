@@ -3,6 +3,8 @@
 
 #include <windows.h>
 #include <objbase.h>
+#include <wtsapi32.h>
+#include <charconv>
 #include <eaphostpeerconfigapis.h>
 #include <EapHostPeerTypes.h>
 #include <eappapis.h>
@@ -18,8 +20,32 @@ struct Com {
   HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   ~Com() { if (SUCCEEDED(hr)) CoUninitialize(); }
 };
-constexpr DWORD kFlags = EAP_FLAG_MACHINE_AUTH | EAP_FLAG_NON_INTERACTIVE |
-                         EAP_FLAG_SERVER_VALIDATION_REQUIRED | EAP_FLAG_CONFG_READONLY;
+DWORD peer_flags(bool user, bool suite192) {
+  return (user ? EAP_FLAG_USER_AUTH : EAP_FLAG_MACHINE_AUTH) |
+         EAP_FLAG_NON_INTERACTIVE | EAP_FLAG_SUPRESS_UI |
+         EAP_FLAG_SERVER_VALIDATION_REQUIRED | EAP_FLAG_CONFG_READONLY |
+         (suite192 ? EAP_FLAG_ONLY_EAP_TLS | EAP_FLAG_DISABLE_SESSION_RESUMPTION : 0);
+}
+
+struct Console {
+  HANDLE primary = nullptr;
+  ~Console() { if (primary) CloseHandle(primary); }
+
+  // Never accept a session ID or a token handle from a station config.
+  // Re-open only the physical console, and bind it to the same logon as
+  // the profile the service observed before taking over the adapter.
+  bool matches(uint64_t expected) {
+    const DWORD id = WTSGetActiveConsoleSessionId();
+    if (!expected || !id || id == 0xffffffff || !WTSQueryUserToken(id, &primary)) return false;
+    TOKEN_STATISTICS stats{};
+    DWORD n = 0;
+    if (!GetTokenInformation(primary, TokenStatistics, &stats, sizeof(stats), &n) ||
+        n != sizeof(stats) || WTSGetActiveConsoleSessionId() != id) return false;
+    const auto &luid = stats.AuthenticationId;
+    const uint64_t actual = (uint64_t(uint32_t(luid.HighPart)) << 32) | luid.LowPart;
+    return expected == actual;
+  }
+};
 struct Blob {
   DWORD size = 0;
   BYTE *bytes = nullptr;
@@ -59,25 +85,51 @@ struct PeerError {
 };
 } // namespace
 
-unsigned profile_method(const std::string &config) {
-  EAP_METHOD_TYPE type{};
-  Blob blob;
-  return config_blob(config, kFlags, type, blob) ? type.eapType.type : 0;
+bool same_console_logon(uint64_t expected) {
+  return Console{}.matches(expected);
 }
 
-bool Peer::begin(const std::string &config, bool suite192) {
+bool parse_user_profile(const std::string &value, uint64_t &logon, std::string &hex) {
+  if (value.size() <= 17 || value[16] != ':' || value.size() > 17 + 131072 ||
+      (value.size() - 17) % 2 || value.find_first_not_of("0123456789abcdefABCDEF", 17) != std::string::npos)
+    return false;
+  uint64_t id = 0;
+  const auto last = value.data() + 16;
+  const auto parsed = std::from_chars(value.data(), last, id, 16);
+  if (parsed.ec != std::errc{} || parsed.ptr != last || !id) return false;
+  logon = id;
+  hex = value.substr(17);
+  return true;
+}
+
+unsigned profile_method(const std::string &config, bool user, bool suite192) {
+  EAP_METHOD_TYPE type{};
+  Blob blob;
+  return config_blob(config, peer_flags(user, suite192), type, blob) &&
+      (!suite192 || type.eapType.type == 13) ? type.eapType.type : 0;
+}
+
+bool Peer::begin(const std::string &config, bool suite192, uint64_t logon) {
   close();
   EAP_METHOD_TYPE type{};
   Blob blob;
-  const DWORD flags = kFlags | (suite192 ? EAP_FLAG_ONLY_EAP_TLS | EAP_FLAG_DISABLE_SESSION_RESUMPTION : 0);
+  const DWORD flags = peer_flags(logon != 0, suite192);
   if (!config_blob(config, flags, type, blob) || (suite192 && type.eapType.type != 13) ||
       EapHostPeerInitialize()) return false;
   _suite192 = suite192;
   _initialized = true;
+  if (logon) {
+    Console console;
+    if (!console.matches(logon) || !DuplicateToken(console.primary, SecurityImpersonation, &_user)) {
+      close();
+      return false;
+    }
+  }
   PeerError error;
   EapAttributes attributes{};
-  _active = !EapHostPeerBeginSession(flags, type, &attributes, nullptr, blob.size, blob.bytes,
+  _active = !EapHostPeerBeginSession(flags, type, &attributes, _user, blob.size, blob.bytes,
                                     0, nullptr, 1398, nullptr, nullptr, nullptr, &_session, &error.ptr);
+  if (!_active) close();
   return _active;
 }
 
@@ -86,6 +138,8 @@ void Peer::close() {
     PeerError error;
     EapHostPeerEndSession(_session, &error.ptr);
   }
+  if (_user) CloseHandle(_user);
+  _user = nullptr;
   if (_initialized) EapHostPeerUninitialize();
   _active = _initialized = _suite192 = false;
   _policy = {};
