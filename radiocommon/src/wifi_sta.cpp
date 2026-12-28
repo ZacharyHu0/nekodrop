@@ -155,6 +155,8 @@ bool StaConfig::load(const std::string &path, std::string &error) {
     else if (k == "passphrase") passphrase = v;
     else if (k == "psk") psk_hex = v;
     else if (k == "open") open = v == "1" || v == "true";
+    else if (k == "require_sae") require_sae = v == "1";
+    else if (k == "require_owe") require_owe = v == "1";
     else if (k == "windows_gcmp256") windows_gcmp256 = v == "1";
     else if (k == "tap") tap = v;
     else if (k == "width") max_width = static_cast<unsigned>(std::atoi(v.c_str()));
@@ -173,6 +175,8 @@ bool StaConfig::load(const std::string &path, std::string &error) {
   else if (!have_bssid) error = "bssid missing";
   else if (!awdl::fixed_schedule_channel(channel) && !(channel >= 52 && channel <= 144) && channel != 165)
     error = "unsupported channel " + std::to_string(channel);
+  else if (require_sae && (open || passphrase.empty() || !psk_hex.empty())) error = "SAE needs the password";
+  else if (require_owe && !open) error = "OWE does not use a password";
   else if (!open && psk_hex.empty() && (passphrase.size() < 8 || passphrase.size() > 63))
     error = "need a passphrase of 8-63 characters, a 64-digit psk, or open=1";
   if (!error.empty()) return false;
@@ -276,6 +280,7 @@ void WifiStation::reset_join_state() {
   _tx_sta_dirty = false;
   _tx_wait.clear();
   _qos_seq = 0;
+  _sae_h2e = false;
   _sae_step = SaeStep::None;
   _sae_token.clear();
   _sae_sc = 0;
@@ -293,14 +298,14 @@ const char *WifiStation::akm_name() const {
   case Akm::None: return "open";
   case Akm::Psk: return _pmf ? "WPA2, protected management frames" : "WPA2";
   case Akm::PskSha256: return "WPA2-SHA256";
-  case Akm::Sae: return "WPA3";
+  case Akm::Sae: return _sae_h2e ? "WPA3-SAE H2E" : "WPA3-SAE";
   case Akm::Owe: return "Enhanced Open";
   }
   return "?";
 }
 
-/* WPA2 first when offered (as before, and what WPA2/WPA3 mixed networks
- * accept), then PSK-SHA256, then SAE; OWE for an open network that offers it. */
+/* Negotiate once from the selected BSS. Never retry a failed SAE or OWE
+ * authentication as PSK or plaintext. A raw PSK cannot be used for SAE. */
 std::string WifiStation::choose_akm() {
   _pmf = false;
   const auto has = [&](unsigned akm) { return (_ap_akms >> akm) & 1; };
@@ -308,7 +313,14 @@ std::string WifiStation::choose_akm() {
     if (_beacon_seen) _unsupported = "gcmp-256";
     return "Windows used GCMP-256 and the AP has not advertised CCMP-128 for both group and pairwise traffic";
   }
+  _sae_h2e = false;
+  if (_cfg.require_sae && (!_beacon_seen || !_ap_rsn || !has(8)))
+    return "the selected WPA3 network has not advertised SAE";
+  if (_cfg.require_owe && (!_beacon_seen || !_ap_rsn || !has(18)))
+    return "the selected Enhanced Open network has not advertised OWE";
   if (_cfg.open) {
+    if (_beacon_seen && (_ap_rsn_any || (_ap_capab & 0x10)) && !(_ap_rsn && has(18)))
+      return "the selected network is not open or Enhanced Open";
     _akm = Akm::None;
     if (_beacon_seen && _ap_rsn && has(18)) {
       if (_ap_pairwise != sta_rsn::Pairwise::Ccmp128) return "the network does not offer CCMP";
@@ -324,17 +336,19 @@ std::string WifiStation::choose_akm() {
     }
     _unsupported = "no-ccmp";
     return "the network does not offer pairwise CCMP-128";
-  } else if (has(2)) {
-    _akm = Akm::Psk;
-    _pmf = _ap_mfpr; /* only where the network requires it: mixed networks stay as before */
-  } else if (has(6)) {
+  } else if (has(8) && !_cfg.passphrase.empty() && _ap_mfpc) {
+    _akm = Akm::Sae;
+    _sae_h2e = _ap_h2e || _ap_h2e_only;
+    _pmf = true;
+  } else if (_cfg.require_sae || (has(8) && !has(2) && !has(6))) {
+    return _cfg.passphrase.empty() ? "WPA3 requires the password, not a raw PSK"
+                                  : "WPA3 requires management frame protection";
+  } else if (has(6) && _ap_mfpc) {
     _akm = Akm::PskSha256;
     _pmf = true;
-  } else if (has(8)) {
-    if (_cfg.passphrase.empty()) return "WPA3 needs the Wi-Fi password itself, not a stored key";
-    if (_ap_h2e_only) return "the network accepts only WPA3 hash-to-element (SAE-H2E), which is not supported yet";
-    _akm = Akm::Sae;
-    _pmf = true;
+  } else if (has(2)) {
+    _akm = Akm::Psk;
+    _pmf = _ap_mfpr;
   } else if (has(1) || has(5) || has(11) || has(12) || has(13)) {
     return "WPA2/WPA3-Enterprise (802.1X) is not supported yet";
   } else {
@@ -416,7 +430,7 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
   _ap_he = sta_he::ApHe{};
   _ap_pairwise = sta_rsn::Pairwise::Other;
   _ap_bip_cmac = true;
-  _ap_mfpc = _ap_mfpr = _ap_h2e_only = false;
+  _ap_mfpc = _ap_mfpr = _ap_h2e_only = _ap_h2e = false;
   _ap_akms = 0;
   _ap_rsn_caps = 0;
   _ap_rsn_raw.clear();
@@ -431,6 +445,9 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
     else if (id == 5 && n >= 2) {
       _dtim_count = v[0];
       _dtim = v[1] ? v[1] : 1;
+    }
+    else if (id == 244 && n >= 1 && (v[0] & 0x0f) + 1 == n) {
+      _ap_h2e = (v[0] & 0x20) != 0;
     }
     else if (id == 48 && n >= 18) {
       /* RSN (9.4.2.25): version, group cipher, pairwise ciphers, AKMs,
@@ -559,12 +576,16 @@ void WifiStation::send_auth() {
 /* SAE commit (transaction 1): derived once per join, sent again as is. */
 void WifiStation::sae_send_commit() {
   if (_sae_step == SaeStep::None) {
-    if (!_sae.prepare(_addr.data(), _cfg.bssid, _cfg.passphrase) || !_sae.commit())
+    const bool prepared = _sae_h2e
+        ? _sae.prepare_h2e(_addr.data(), _cfg.bssid, _cfg.ssid, _cfg.passphrase)
+        : _sae.prepare(_addr.data(), _cfg.bssid, _cfg.passphrase);
+    if (!prepared || !_sae.commit())
       return fail("WPA3: could not derive the SAE password element");
     _sae_step = SaeStep::Committed;
   }
-  std::vector<uint8_t> f = auth_frame(_cfg.bssid, _addr.data(), _mgmt_seq, 3, 1, 0);
+  std::vector<uint8_t> f = auth_frame(_cfg.bssid, _addr.data(), _mgmt_seq, 3, 1, _sae_h2e ? 126 : 0);
   const std::vector<uint8_t> body = _sae.commit_body(_sae_token);
+  if (body.empty()) return fail("WPA3: invalid token length");
   f.insert(f.end(), body.begin(), body.end());
   _dev.sta_transmit(f.data(), f.size(), mgmt_rate(), false);
 }
@@ -583,16 +604,23 @@ void WifiStation::sae_send_confirm() {
 void WifiStation::handle_sae(uint16_t seq, uint16_t status, const uint8_t *body, size_t len) {
   if (seq == 1) {
     if (status == 76) { /* anti-clogging token required: commit again with it */
-      if (len < 2 || ++_sae_tokens > 3) return fail("WPA3: the access point keeps asking for an anti-clogging token");
-      _sae_token.assign(body + 2, body + len);
+      if (_sae_step != SaeStep::Committed || len <= 2 || le16(body) != 19 || ++_sae_tokens > 3)
+        return fail("WPA3: invalid or repeated anti-clogging challenge");
+      if (_sae_h2e) {
+        if (len < 6 || body[2] != 255 || body[3] != len - 4 || body[4] != 93)
+          return fail("WPA3: invalid H2E anti-clogging token container");
+        _sae_token.assign(body + 5, body + len);
+      } else {
+        _sae_token.assign(body + 2, body + len);
+      }
       _log("station: SAE anti-clogging token received; committing again");
       _tries = 0;
       _last_try = _now;
       return sae_send_commit();
     }
     if (status == 77) return fail("WPA3: the access point wants an SAE group other than 19 (P-256)");
-    if (status == 126) return fail("WPA3: the access point requires SAE hash-to-element, which is not supported yet");
-    if (status != 0) return fail("WPA3 authentication refused, status " + std::to_string(status));
+    if (status != (_sae_h2e ? 126 : 0))
+      return fail("WPA3: unexpected SAE commit status " + std::to_string(status));
     if (_sae_step == SaeStep::Committed) {
       if (!_sae.process_commit(body, len)) return fail("WPA3: the access point's SAE commit is invalid");
       _sae_step = SaeStep::Confirmed;
@@ -710,6 +738,7 @@ void WifiStation::send_assoc() {
     const size_t n = sta_he::our_cap_element(he, true);
     f.insert(f.end(), he, he + n);
   }
+  if (_sae_h2e) f.insert(f.end(), {244, 1, 0x20}); /* RSNXE */
   if (_ap_wmm) {
     /* WMM Information Element (OUI 00-50-F2, type 2, subtype 0, version 1, QoS info 0):
      * required by 802.11n/ac when advertising HT/VHT capabilities. */
@@ -754,7 +783,7 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
   if (sub == 0xb0 && _state == State::Authenticating && f.len >= 30) {
     const uint16_t alg = le16(f.data + 24), seq = le16(f.data + 26), status = le16(f.data + 28);
     if (alg == 3 && _akm == Akm::Sae) return handle_sae(seq, status, f.data + 30, f.len - 30);
-    if (alg == 0 && seq == 2) {
+    if (alg == 0 && seq == 2 && _akm != Akm::Sae) {
       if (status != 0) return fail("authentication refused, status " + std::to_string(status));
       _state = State::Associating;
       _state_since = _now;
@@ -1629,7 +1658,9 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
     _ptk_ready = true;
     std::memcpy(_replay, replay, 8);
     _replay_valid = true;
-    std::vector<uint8_t> m2 = make_reply(key_version() | kKeyPairwise | kKeyMic, _rsn_ie);
+    auto ies = _rsn_ie;
+    if (_sae_h2e) ies.insert(ies.end(), {244, 1, 0x20});
+    std::vector<uint8_t> m2 = make_reply(key_version() | kKeyPairwise | kKeyMic, ies);
     std::memcpy(&m2[17], _snonce, 32);
     add_mic(m2);
     const bool protect = _keys_installed;

@@ -233,6 +233,11 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
     }
     let ba = accel as u8;
     let mut text=format!("ssid={}\r\nbssid={}\r\nchannel={}\r\ntap={tap}\r\nba={ba}\r\ntap_writers={ba}\r\nhe={}\r\n",n.ssid,n.bssid,n.channel,he as u8);
+    match n.security.as_str() {
+        "WPA3" | "wpa3-sae" => text.push_str("require_sae=1\r\n"),
+        "OWE" | "owe" => text.push_str("require_owe=1\r\n"),
+        _ => {}
+    }
     if n.windows_gcmp256 {
         text.push_str("windows_gcmp256=1\r\n");
     }
@@ -889,6 +894,24 @@ pub fn selftest() {
         ..Default::default()
     };
     assert_eq!(sta_text(&station,"{TAP}",true,false,"AA").unwrap(),"ssid=Test\r\nbssid=00:11:22:33:44:55\r\nchannel=36\r\ntap={TAP}\r\nba=1\r\ntap_writers=1\r\nhe=0\r\nmac=AA\r\npassphrase=pass1234\r\n");
+    for (security, flag) in [
+        ("WPA3", "require_sae=1"),
+        ("wpa3-sae", "require_sae=1"),
+        ("OWE", "require_owe=1"),
+        ("owe", "require_owe=1"),
+    ] {
+        let open = flag.starts_with("require_owe");
+        let network = WlanNetwork {
+            security: security.into(),
+            open,
+            passphrase: if open { None } else { station.passphrase.clone() },
+            ..station.clone()
+        };
+        let text = sta_text(&network, "tap", false, false, "").unwrap();
+        assert!(text.lines().any(|line| line == flag));
+        assert_eq!(text.contains("open=1"), open);
+        assert_eq!(text.contains("passphrase="), !open);
+    }
     let mixed = WlanNetwork { windows_gcmp256: true, ..station.clone() };
     assert_eq!(unjoinable(&mixed), None);
     assert!(sta_text(&mixed, "tap", false, false, "").unwrap().contains("windows_gcmp256=1\r\n"));

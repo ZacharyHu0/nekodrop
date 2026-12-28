@@ -367,7 +367,21 @@ bool p256_mul_base(const uint8_t scalar[32], uint8_t out[64]) { return store(mul
 
 /* ------------------------------------------------------------------ SAE */
 
+extern "C" int neko_sae_h2e_19(const uint8_t *ssid, size_t ssid_len, const uint8_t *password,
+                                  size_t password_len, const uint8_t own[6], const uint8_t peer[6],
+                                  uint8_t out[64]);
+
+bool Sae::prepare_h2e(const uint8_t own[6], const uint8_t peer[6], const std::string &ssid,
+                      const std::string &password) {
+  _h2e = true;
+  _have_pwe = neko_sae_h2e_19(reinterpret_cast<const uint8_t *>(ssid.data()), ssid.size(),
+                              reinterpret_cast<const uint8_t *>(password.data()), password.size(),
+                              own, peer, _pwe) == 1;
+  return _have_pwe;
+}
+
 bool Sae::prepare(const uint8_t own[6], const uint8_t peer[6], const std::string &password) {
+  _h2e = _have_pwe = false;
   const Mod &f = F();
   uint8_t addrs[12];
   const bool own_high = std::memcmp(own, peer, 6) > 0;
@@ -434,9 +448,14 @@ bool Sae::commit(const uint8_t *rand, const uint8_t *mask) {
 
 std::vector<uint8_t> Sae::commit_body(const std::vector<uint8_t> &token) const {
   std::vector<uint8_t> b = {19, 0};
-  b.insert(b.end(), token.begin(), token.end());
+  if (!_h2e) b.insert(b.end(), token.begin(), token.end());
   b.insert(b.end(), _scalar, _scalar + 32);
   b.insert(b.end(), _element, _element + 64);
+  if (_h2e && !token.empty()) {
+    if (token.size() > 254) return {};
+    b.insert(b.end(), {255, static_cast<uint8_t>(token.size() + 1), 93});
+    b.insert(b.end(), token.begin(), token.end());
+  }
   return b;
 }
 

@@ -14,8 +14,44 @@
 #include "rx_ba_reorder.h"
 #include "rx_reorder.h"
 #include "wifi_scan_policy.h"
+#include "wifi_sta.h"
 
 namespace {
+
+void test_sae_h2e() {
+  const uint8_t sta[6] = {2, 0, 0, 0, 0, 1}, ap[6] = {2, 0, 0, 0, 0, 2};
+  wpa3::Sae a, b;
+  assert(a.prepare_h2e(sta, ap, "test", "test-password"));
+  assert(b.prepare_h2e(ap, sta, "test", "test-password"));
+  assert(a.commit() && b.commit());
+  auto x = a.commit_body({}), y = b.commit_body({});
+  assert(x.size() == 98 && y.size() == 98);
+  auto token = a.commit_body({1, 2});
+  auto expected = x;
+  expected.insert(expected.end(), {255, 3, 93, 1, 2});
+  assert(token == expected);
+  assert(a.commit_body(std::vector<uint8_t>(255)).empty());
+  assert(a.process_commit(y.data(), y.size()));
+  assert(b.process_commit(x.data(), x.size()));
+  assert(std::memcmp(a.pmk(), b.pmk(), 32) == 0);
+  uint8_t verify[32];
+  assert(a.confirm(1, verify) && b.verify(1, verify));
+  assert(b.confirm(1, verify) && a.verify(1, verify));
+  assert(!a.prepare_h2e(sta, ap, "", "test-password") && !a.commit());
+  assert(a.prepare(sta, ap, "test-password") && a.commit());
+  token = a.commit_body({1, 2});
+  assert(token.size() == 100 && token[2] == 1 && token[3] == 2);
+
+  WifiBeacon beacon;
+  std::vector<uint8_t> frame(36);
+  frame.insert(frame.end(), {244, 1, 0x20, 50, 1, 0xfb});
+  beacon.parse(frame.data(), frame.size());
+  assert(beacon._ap_h2e && beacon._ap_h2e_only);
+  beacon.parse(frame.data(), 39);
+  assert(beacon._ap_h2e && !beacon._ap_h2e_only);
+  beacon.parse(frame.data(), 36);
+  assert(!beacon._ap_h2e && !beacon._ap_h2e_only);
+}
 
 void test_reorder_session_state() {
   unsigned delivered = 0;
@@ -359,6 +395,7 @@ void test_rx_ba_reorder_window_shift_and_invariants() {
 } // namespace
 
 int main() {
+  test_sae_h2e();
   test_reorder_session_state();
   test_rx_ba_reorder_window_shift_and_invariants();
   test_wifi_scan_policy();

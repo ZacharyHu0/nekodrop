@@ -6,8 +6,8 @@
  * Supported, all with CCMP in the firmware's key cache: open networks,
  * WPA2-Personal (AKM 2, with management frame protection when the network
  * requires it), WPA2-Personal SHA-256 (AKM 6), WPA3-Personal (SAE, AKM 8,
- * hunting and pecking) and Enhanced Open (OWE, AKM 18). Enterprise (802.1X),
- * SAE hash-to-element only networks, WEP and TKIP are refused at join.
+ * hunting and pecking or H2E) and Enhanced Open (OWE, AKM 18).
+ * Enterprise (802.1X), WEP and TKIP are refused at join.
  */
 #pragma once
 
@@ -33,6 +33,7 @@ struct StaConfig {
   std::string passphrase; /* 8-63 characters, or empty with `psk_hex` or `open` */
   std::string psk_hex;    /* 64 hex digits */
   bool open = false;
+  bool require_sae = false, require_owe = false; /* preserve the selected network's authentication */
   bool windows_gcmp256 = false; /* require positive CCMP evidence before association */
   std::string tap;        /* TAP adapter name or GUID; empty: the first */
   unsigned max_width = 80;
@@ -51,7 +52,7 @@ struct StaConfig {
   bool has_mac = false;
   uint8_t mac[6] = {};
 
-  /* key=value lines: ssid, bssid, channel, passphrase, psk, open, windows_gcmp256, tap, width, ba, tap_writers, he, mac. */
+  /* key=value lines: ssid, bssid, channel, passphrase, psk, open, require_sae, require_owe, windows_gcmp256, tap, width, ba, tap_writers, he, mac. */
   bool load(const std::string &path, std::string &error);
 };
 
@@ -62,6 +63,7 @@ struct WifiBeacon {
   bool _ap_rsn = false, _ap_ht = false, _ap_vht = false, _ap_2ss = false, _ap_wmm = false;
   sta_rsn::Pairwise _ap_pairwise = sta_rsn::Pairwise::Other;
   bool _ap_mfpc = false, _ap_mfpr = false, _ap_bip_cmac = true, _ap_h2e_only = false;
+  bool _ap_h2e = false; /* RSNXE SAE H2E capability, distinct from the rates selector */
   bool _ap_rsn_any = false;      /* an RSN element at all, whatever its ciphers */
   uint8_t _ap_group_cipher = 0;  /* RSN group cipher suite type (2 TKIP, 4 CCMP), 0 unknown */
   uint32_t _ap_akms = 0; /* bit n: AKM 00-0F-AC:n offered */
@@ -239,6 +241,7 @@ private:
 
   /* SAE (WPA3-Personal) */
   enum class SaeStep : uint8_t { None, Committed, Confirmed };
+  bool _sae_h2e = false;
   wpa3::Sae _sae;
   SaeStep _sae_step = SaeStep::None;
   std::vector<uint8_t> _sae_token;
