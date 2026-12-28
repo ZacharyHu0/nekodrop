@@ -32,6 +32,8 @@ public:
   virtual void sta_join_update(const StaParams &p) = 0;
   virtual bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) = 0;
   virtual bool sta_tkip() const { return false; }
+  virtual bool sta_bip_gmac256() const { return false; }
+  virtual bool sta_set_igtk256(unsigned, const uint8_t *, uint64_t) { return false; }
   virtual bool sta_gcmp() const { return false; }
   virtual bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *key, sta_rsn::Pairwise suite) {
     return suite == sta_rsn::Pairwise::Ccmp128 && sta_set_key(group, id, key);
@@ -100,6 +102,14 @@ public:
   }
   bool sta_tkip() const override {
     if constexpr (requires { _dev.sta_tkip(); }) return _dev.sta_tkip();
+    return false;
+  }
+  bool sta_bip_gmac256() const override {
+    if constexpr (requires { _dev.sta_bip_gmac256(); }) return _dev.sta_bip_gmac256();
+    return false;
+  }
+  bool sta_set_igtk256(unsigned id, const uint8_t *key, uint64_t rsc) override {
+    if constexpr (requires { _dev.sta_set_igtk256(id, key, rsc); }) return _dev.sta_set_igtk256(id, key, rsc);
     return false;
   }
   bool sta_gcmp() const override {

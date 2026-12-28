@@ -41,7 +41,7 @@ struct StaConfig {
   std::string eap_config;
   std::optional<sta_wep::Profile> wep;
   sta_wpa::Profile legacy = sta_wpa::Profile::None;
-  bool require_eap_sha256 = false, require_wapi = false;
+  bool require_eap_sha256 = false, require_suite192 = false, require_wapi = false;
   bool require_sae = false, require_owe = false; /* preserve the selected network's authentication */
   bool windows_gcmp256 = false; /* require positive CCMP evidence before association */
   std::string tap;        /* TAP adapter name or GUID; empty: the first */
@@ -71,7 +71,7 @@ struct WifiBeacon {
   bool offers_ccmp128() const { return _ap_rsn && _ap_group_cipher == 4 && _ap_pairwise == sta_rsn::Pairwise::Ccmp128; }
   bool _ap_rsn = false, _ap_ht = false, _ap_vht = false, _ap_2ss = false, _ap_wmm = false;
   sta_rsn::Pairwise _ap_pairwise = sta_rsn::Pairwise::Other;
-  bool _ap_mfpc = false, _ap_mfpr = false, _ap_bip_cmac = true, _ap_h2e_only = false;
+  bool _ap_mfpc = false, _ap_mfpr = false, _ap_bip_cmac = true, _ap_bip_gmac256 = false, _ap_h2e_only = false;
   bool _ap_gcmp256 = false, _ap_wpa = false, _ap_wapi = false, _truncated_ies = false;
   bool _ap_h2e = false; /* RSNXE SAE H2E capability, distinct from the rates selector */
   bool _ap_rsn_any = false;      /* an RSN element at all, whatever its ciphers */
@@ -200,11 +200,17 @@ private:
   }
   bool wapi() const { return _akm == Akm::Wapi; }
   bool wep() const { return _akm == Akm::Wep; }
-  bool enterprise() const { return _akm == Akm::Eap || _akm == Akm::EapSha256; }
+  bool suite192() const { return _akm == Akm::Suite192; }
+  bool enterprise() const { return _akm == Akm::Eap || _akm == Akm::EapSha256 || suite192(); }
+  // IEEE 802.11 AKM 12 extends both EAPOL-Key and the PTK. GCMP alone does not.
+  size_t kck_bytes() const { return suite192() ? 24 : 16; }
+  size_t kek_bytes() const { return suite192() ? 32 : 16; }
+  size_t key_header() const { return 81 + kck_bytes() + 2; }
+  const uint8_t *tk() const { return _ptk + kck_bytes() + kek_bytes(); }
   bool plain() const { return _akm == Akm::None; }
   /* EAPOL-Key descriptor version: 2 (AKM 2), 3 (AKM 6), 0 (AKM-defined: SAE, OWE). */
-  uint16_t key_version() const { return tkip() ? 1 : (_akm == Akm::PskSha256 || _akm == Akm::EapSha256) ? 3 : (_akm == Akm::Sae || _akm == Akm::Owe) ? 0 : 2; }
-  bool compute_mic(const uint8_t *key, const uint8_t *data, size_t len, uint8_t out[16]) const;
+  uint16_t key_version() const { return tkip() ? 1 : (_akm == Akm::PskSha256 || _akm == Akm::EapSha256) ? 3 : (_akm == Akm::Sae || _akm == Akm::Owe || suite192()) ? 0 : 2; }
+  bool compute_mic(const uint8_t *key, const uint8_t *data, size_t len, uint8_t *out) const;
   const char *akm_name() const;
   void sae_send_commit();
   void sae_send_confirm();
@@ -216,7 +222,7 @@ private:
   bool send_data(const uint8_t *da, uint16_t ethertype, const uint8_t *payload, size_t len, bool protect,
                  bool kick = true);
   void send_null(bool power_save);
-  bool derive_ptk(const uint8_t anonce[32], uint8_t out[64]);
+  bool derive_ptk(const uint8_t anonce[32], uint8_t *out);
   /* The KCK (and KEK at +16) of the handshake in progress: the pending PTK
    * during a rekey, else the one in use. */
   const uint8_t *kck() const { return _rekey ? _tptk : _ptk; }
@@ -258,7 +264,7 @@ private:
   unsigned _action_logged = 0; /* the AP's action frames, logged for the first few */
 
   /* Key management: AKM suite type in 00-0F-AC (0 = none, an open network). */
-  enum class Akm : uint8_t { None = 0, Eap = 1, Psk = 2, EapSha256 = 5, PskSha256 = 6, Sae = 8, Owe = 18, Wapi = 254, Wep = 255 };
+  enum class Akm : uint8_t { None = 0, Eap = 1, Psk = 2, EapSha256 = 5, PskSha256 = 6, Sae = 8, Suite192 = 12, Owe = 18, Wapi = 254, Wep = 255 };
   Akm _akm = Akm::Psk;
   // Fixed at join. Subsequent beacons must not change the negotiated key lengths.
   sta_rsn::Pairwise _pairwise = sta_rsn::Pairwise::Ccmp128, _group = sta_rsn::Pairwise::Ccmp128;
@@ -279,16 +285,16 @@ private:
   /* OWE */
   wpa3::Owe _owe;
   /* PMF: the integrity group key */
-  uint8_t _igtk[16] = {}, _igtk_in_fw[16] = {};
+  uint8_t _igtk[32] = {}, _igtk_in_fw[32] = {};
   unsigned _igtk_id = 4;
   uint64_t _igtk_ipn = 0;
   bool _igtk_valid = false, _igtk_in_fw_valid = false;
   bool _he_asked = false; /* the last association request carried HE Capabilities */
 
   /* WPA2 */
-  uint8_t _pmk[32] = {};
-  uint8_t _ptk[64] = {}; /* KCK 16 | KEK 16 | TK 16 or 32 */
-  uint8_t _tptk[64] = {}; /* a rekey's PTK until it is installed */
+  uint8_t _pmk[48] = {};
+  uint8_t _ptk[88] = {}; /* KCK 16/24 | KEK 16/32 | TK 16/32 */
+  uint8_t _tptk[88] = {}; /* a rekey's PTK until it is installed */
   bool _rekey = false, _ptk_installed = false;
   uint64_t _rekey_since = 0;
   uint8_t _gtk_in_fw[32] = {}, _gtk_in_fw_idx = 0;
@@ -307,7 +313,7 @@ private:
   uint64_t _install_at = 0;
   uint8_t _gtk[32] = {};
   unsigned _gtk_len = 0, _gtk_index = 1;
-  std::vector<uint8_t> _rsn_ie, _join_rsnxe, _legacy_ie;
+  std::vector<uint8_t> _rsn_ie, _join_rsnxe, _join_ap_ie;
   uint64_t _tkip_rx[2][17] = {}, _tkip_group_rsc = 0;
   bool matches_rsnxe(const std::vector<uint8_t> &key_data) const;
 

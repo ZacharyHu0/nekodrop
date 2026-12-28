@@ -70,7 +70,7 @@ struct StationNegotiationTest final : StaDevice {
     assert(s.choose_akm().empty() && s.wpa1() && s.tkip() && s.key_version() == 1 && s._rsn_ie == ie);
     auto different = ie;
     different.back() = 1;
-    assert(!sta_wpa::authenticated_ie(different.data(), different.size(), true, s._legacy_ie));
+    assert(!sta_wpa::authenticated_ie(different.data(), different.size(), true, s._join_ap_ie));
 
     // Offline WPA pairwise + group exchange. No TAP or radio is opened.
     s._state = WifiStation::State::Handshake;

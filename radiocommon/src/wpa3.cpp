@@ -14,7 +14,8 @@ namespace wpa3 {
 
 /* ------------------------------------------------------------ KDF, CMAC */
 
-bool kdf_sha256(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
+template <size_t N, auto hmac>
+static bool kdf(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
                 size_t context_len, uint8_t *out, size_t bits) {
   const size_t label_len = std::strlen(label), total = bits / 8;
   std::vector<uint8_t> buf(2 + label_len + context_len + 2);
@@ -26,13 +27,23 @@ bool kdf_sha256(const uint8_t *key, size_t key_len, const char *label, const uin
   for (uint16_t counter = 1; pos < total; counter++) {
     buf[0] = static_cast<uint8_t>(counter);
     buf[1] = static_cast<uint8_t>(counter >> 8);
-    uint8_t h[32];
-    if (!crypto::hmac_sha256(key, key_len, buf.data(), buf.size(), h)) return false;
-    const size_t n = total - pos < 32 ? total - pos : 32;
+    uint8_t h[N];
+    if (!hmac(key, key_len, buf.data(), buf.size(), h)) return false;
+    const size_t n = total - pos < N ? total - pos : N;
     std::memcpy(out + pos, h, n);
     pos += n;
   }
   return true;
+}
+
+bool kdf_sha256(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
+                size_t context_len, uint8_t *out, size_t bits) {
+  return kdf<32, crypto::hmac_sha256>(key, key_len, label, context, context_len, out, bits);
+}
+
+bool kdf_sha384(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
+                size_t context_len, uint8_t *out, size_t bits) {
+  return kdf<48, crypto::hmac_sha384>(key, key_len, label, context, context_len, out, bits);
 }
 
 namespace {

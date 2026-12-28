@@ -873,7 +873,7 @@ bool IwxDevice::sta_set_mfp(bool on) {
   return true;
 }
 
-bool IwxDevice::sta_set_igtk(unsigned key_id, const uint8_t key[16], uint64_t rsc) {
+bool IwxDevice::install_igtk(unsigned key_id, const uint8_t *key, uint64_t rsc, bool gmac256) {
   if (!_sta_sta_added || (key_id != 4 && key_id != 5)) return false;
   if (use_mld()) {
     const uint8_t ver = cmd_version(IWX_DATA_PATH_GROUP, IWX_SEC_KEY_CMD);
@@ -881,18 +881,18 @@ bool IwxDevice::sta_set_igtk(unsigned key_id, const uint8_t key[16], uint64_t rs
       _log("station: SEC_KEY_CMD not advertised by firmware");
       return false;
     }
-    const uint32_t flags =
-        IWX_SEC_KEY_FLAG_CIPHER_CCMP | IWX_SEC_KEY_FLAG_MCAST_KEY | IWX_SEC_KEY_FLAG_MFP;
+    const uint32_t flags = IWX_SEC_KEY_FLAG_MCAST_KEY | IWX_SEC_KEY_FLAG_MFP |
+        (gmac256 ? IWX_SEC_KEY_FLAG_CIPHER_GCMP | IWX_SEC_KEY_FLAG_KEY_SIZE : IWX_SEC_KEY_FLAG_CIPHER_CCMP);
     iwx_sec_key_cmd cmd{};
     cmd.action = htole32(IWX_FW_CTXT_ACTION_ADD);
     cmd.u.add.sta_mask = htole32(1u << IWX_STATION_ID);
     cmd.u.add.key_id = htole32(key_id);
     cmd.u.add.key_flags = htole32(flags);
-    std::memcpy(cmd.u.add.key, key, 16);
+    std::memcpy(cmd.u.add.key, key, gmac256 ? 32 : 16);
     cmd.u.add.rx_seq = htole64(rsc);
     if (!nic_lock()) return false;
     if (_sta_igtk_id) {
-      mld_sec_key_remove(_sta_igtk_id, flags);
+      mld_sec_key_remove(_sta_igtk_id, _sta_igtk_flags);
       _sta_igtk_id = 0;
     }
     const int err =
@@ -902,10 +902,11 @@ bool IwxDevice::sta_set_igtk(unsigned key_id, const uint8_t key[16], uint64_t rs
       _log("station: MLD integrity group key refused (" + std::to_string(err) + ")");
       return false;
     }
+    _sta_igtk_flags = flags;
     _sta_igtk_id = static_cast<uint8_t>(key_id);
     return true;
   }
-  auto cmd = iwx_igtk_cmd_v2(key_id, key, rsc);
+  auto cmd = iwx_igtk_cmd_v2(key_id, key, rsc, gmac256);
   if (!nic_lock()) return false;
   const int err = send_cmd(IWX_MGMT_MCAST_KEY, &cmd, sizeof(cmd), false, nullptr);
   nic_unlock();
@@ -1286,8 +1287,7 @@ void IwxDevice::sta_leave() {
             mld_sec_key_remove(i, _sta_gtk_flags[i], true);
         }
         if (_sta_igtk_id && !_fw_error)
-          mld_sec_key_remove(_sta_igtk_id,
-                             IWX_SEC_KEY_FLAG_CIPHER_CCMP | IWX_SEC_KEY_FLAG_MCAST_KEY | IWX_SEC_KEY_FLAG_MFP, true);
+          mld_sec_key_remove(_sta_igtk_id, _sta_igtk_flags, true);
       }
       if (_sta_sta_added && !_fw_error) {
         iwx_remove_sta_cmd rm{};
