@@ -39,6 +39,9 @@ public:
   virtual bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *key, sta_rsn::Pairwise suite) {
     return suite == sta_rsn::Pairwise::Ccmp128 && sta_set_key(group, id, key);
   }
+  virtual bool sta_set_group_key(unsigned id, const uint8_t *key, sta_rsn::Pairwise suite, uint64_t) {
+    return sta_set_rsn_key(true, id, key, suite);
+  }
   virtual bool sta_set_mfp(bool on) = 0;
   /* The first 4-way handshake may install the keys before message 4 leaves:
    * only for a radio that still sends that frame in the clear when asked. */
@@ -104,6 +107,15 @@ public:
   bool sta_tkip() const override {
     if constexpr (requires { _dev.sta_tkip(); }) return _dev.sta_tkip();
     return false;
+  }
+  bool sta_host_bip() const override {
+    if constexpr (requires { _dev.sta_host_bip(); }) return _dev.sta_host_bip();
+    return false;
+  }
+  bool sta_set_group_key(unsigned id, const uint8_t *key, sta_rsn::Pairwise suite, uint64_t rsc) override {
+    if constexpr (requires { _dev.sta_set_group_key(id, key, suite, rsc); })
+      return _dev.sta_set_group_key(id, key, suite, rsc);
+    return StaDevice::sta_set_group_key(id, key, suite, rsc);
   }
   bool sta_bip_gmac256() const override {
     if constexpr (requires { _dev.sta_bip_gmac256(); }) return _dev.sta_bip_gmac256();

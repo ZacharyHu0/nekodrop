@@ -16,6 +16,7 @@
 #include "wifi_scan_policy.h"
 #include "wifi_sta.h"
 #include "ccmp.h"
+#include "sta_host_cipher.h"
 #include "crypto.h"
 
 extern "C" int neko_wpi_frame(const uint8_t *, uint8_t *, size_t, size_t, int);
@@ -735,6 +736,52 @@ void test_enterprise_peer() {
   assert(peer.process(success, sizeof(success), reply, pmk, sizeof(pmk)) == sta_eap::Peer::Action::Ignore);
 }
 
+void test_host_ciphers() {
+  using Bytes = std::vector<uint8_t>;
+  using sta_rsn::Pairwise;
+  const Bytes from_ap = {0x88,2,0,0, 2,0,0,0,0,1, 2,0,0,0,0,2, 2,0,0,0,0,3, 0,0,5,0, 9,8,7,6};
+  uint8_t tk[32] = {};
+  for (unsigned i = 0; i < 32; ++i) tk[i] = uint8_t(i+1);
+  for (auto suite : {Pairwise::Gcmp128, Pairwise::Gcmp256, Pairwise::Ccmp128}) {
+    ccmp::Key ap;
+    StaHostCipher pair, group;
+    assert(ap.set(tk,suite) && pair.install(tk,suite,0,0) && group.install(tk,suite,2,100));
+    assert(pair.gcmp() == (suite != Pairwise::Ccmp128));
+    Bytes wire, out;
+    auto data = from_ap;
+    data[4] |= 1;
+    assert(ap.seal(data.data(),data.size(),100,2,wire));
+    assert(!group.receive(wire.data(),wire.size(),out)); // RSC from EAPOL
+    assert(ap.seal(data.data(),data.size(),101,2,wire));
+    assert(!pair.receive(wire.data(),wire.size(),out));
+    wire.back() ^= 1;
+    assert(!group.receive(wire.data(),wire.size(),out));
+    wire.back() ^= 1;
+    assert(group.receive(wire.data(),wire.size(),out) && out.back() == 6);
+    assert(!group.receive(wire.data(),wire.size(),out));
+    data[24] = 3;
+    assert(ap.seal(data.data(),data.size(),102,2,wire));
+    assert(group.receive(wire.data(),wire.size(),out));
+    uint64_t pn = 0;
+    data = from_ap;
+    data[1] = 1;
+    assert(pair.protect(data.data(),data.size(),pn,wire) && pn == 1);
+    assert(ap.open(wire.data(),wire.size(),out) && out.back() == 6);
+    data[0] = 0xd0;
+    data[1] = 0;
+    assert(pair.protect(data.data(),data.size(),pn,wire) && pn == 2);
+    assert(ap.open(wire.data(),wire.size(),out));
+    assert(ap.seal(data.data(),data.size(),103,0,wire));
+    assert(pair.receive(wire.data(),wire.size(),out));
+    assert(!pair.receive(wire.data(),wire.size(),out));
+    pn = (1ULL << 48)-1;
+    assert(!pair.protect(data.data(),data.size(),pn,wire));
+    pair.clear();
+    assert(!pair.gcmp() && !pair.receive(wire.data(),wire.size(),out));
+  }
+  std::puts("PASS: host GCMP-128/256 and CCMP management, group RSC, replay and PN exhaustion");
+}
+
 void test_station_ciphers() {
   using sta_rsn::Pairwise;
   const uint8_t suites[] = {0, 15, 172, 8, 0, 15, 172, 9, 0, 15, 172, 4};
@@ -1154,6 +1201,7 @@ int main(int argc, char **argv) {
   if (argc == 2 && !std::strcmp(argv[1], "--eap-provider")) test_tls_provider();
   StationNegotiationTest{}.run();
   test_enterprise_peer();
+  test_host_ciphers();
   test_station_ciphers();
   test_sae_h2e();
   test_reorder_session_state();

@@ -326,7 +326,7 @@ private:
   uint8_t _gtk[32] = {};
   unsigned _gtk_len = 0, _gtk_index = 1;
   std::vector<uint8_t> _rsn_ie, _join_rsnxe, _join_ap_ie;
-  uint64_t _tkip_rx[2][17] = {}, _tkip_group_rsc = 0;
+  uint64_t _tkip_rx[2][17] = {}, _group_rsc = 0;
   bool matches_rsnxe(const std::vector<uint8_t> &key_data) const;
 
   std::deque<std::vector<uint8_t>> _addba_answers;

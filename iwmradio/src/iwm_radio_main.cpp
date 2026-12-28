@@ -462,6 +462,7 @@ int main(int argc, char **argv) {
 
   auto stopping = []() -> bool { return g_stop.load(); };
   std::unique_ptr<StaDeviceOf<IwmDevice>> sta_dev;
+  std::vector<uint8_t> sta_clear;
   std::mutex sta_tap_mu;
   std::deque<std::pair<std::vector<uint8_t>, uint64_t>> sta_tap_q;
   WifiStation::State published_sta_state = WifiStation::State::Idle;
@@ -843,14 +844,14 @@ int main(int argc, char **argv) {
          * so WifiStation must not cut 8 more bytes. */
         rf.mic_stripped = true;
         if (sta->owns(rf)) {
-          /* Protected frame: CCMP + DEC_DONE(0x0800) + MIC_OK(0x0040) means the
-           * firmware decrypted it (iwl_mvm_set_mac80211_rx_flag checks MIC_OK
-           * for CCM). */
+          // Only authenticated firmware CCM or host-opened frames get
+          // DEC_DONE + MIC_OK, never an unknown firmware cipher.
           const bool prot = (f.data[1] & 0x40) != 0;
-          const bool dec = prot && (f.status & 0x0700u) == 0x0200u && (f.status & 0x0840u) == 0x0840u;
-          const bool bad = prot && !dec;
-          if (dec) dev.note_sta_rx_decrypted();
-          if (bad) dev.note_sta_rx_dec_error();
+          if (prot && !dev.sta_open_protected(rf, sta_clear)) {
+            // Raw WPI and WEP frames are opened inside WifiStation.
+            rf.status &= ~(kStaRxDecDone | kStaRxMicOk);
+            dev.note_sta_rx_dec_error();
+          } else if (prot) dev.note_sta_rx_decrypted();
           sta->on_frame(rf);
           return;
         }
