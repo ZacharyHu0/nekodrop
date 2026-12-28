@@ -1213,7 +1213,9 @@ void test_rx_ba_reorder_window_shift_and_invariants() {
 
 } // namespace
 
+void test_wapi_certificate();
 int main(int argc, char **argv) {
+  test_wapi_certificate();
   if (argc == 2 && !std::strcmp(argv[1], "--eap-provider")) test_tls_provider();
   StationNegotiationTest{}.run();
   test_enterprise_peer();
