@@ -366,7 +366,7 @@ impl SupervisorInner {
                         .scan_at
                         .is_none_or(|t| now.saturating_duration_since(t) > Duration::from_secs(20))
                 {
-                    self.rt.pending_join = Some(json!({"ssid":n.ssid,"retry":true}));
+                    self.rt.pending_join = Some(json!({"ssid":n.ssid,"retry":true,"wapi":n.security == "wapi-psk"}));
                     self.scan(&self.ssid.clone(), false, now)
                 }
             }

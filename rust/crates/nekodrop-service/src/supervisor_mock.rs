@@ -1212,6 +1212,24 @@ fn retry_and_cancel() {
     s.tick(t);
     assert!(!h.state().ops.contains(&"proxy".into()));
 }
+#[test]
+fn wapi_pin_survives_dispatch_scan_and_faster_wpa_lookalike() {
+    for wapi in [false, true] {
+        let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+        boot(&s, &h, t);
+        let join = json!({"do":"wifi-connect","ssid":"Office","password":"fixture-password","wapi":wapi});
+        assert_eq!(s.dispatch(1, &join, t)[0]["error"], "");
+        h.line(r#"{"event":"bss","ssid":"Office","channel":36,"dbm":-40,"security":"wpa2-psk","bssid":"10:00:00:00:00:01"}"#);
+        h.line(r#"{"event":"bss","ssid":"Office","channel":44,"dbm":-60,"security":"wapi-psk","bssid":"10:00:00:00:00:02"}"#);
+        h.line(r#"{"event":"scan","state":"done"}"#);
+        s.tick(t);
+        let state = s.lock();
+        let net = state.rt.net.as_ref().unwrap();
+        assert_eq!(net.security, if wapi { "wapi-psk" } else { "wpa2-psk" });
+        assert_eq!(state.rt.known.find("Office").unwrap().is_wapi(), wapi);
+    }
+}
+
 #[cfg_attr(test, test)]
 fn manual_join() {
     let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);

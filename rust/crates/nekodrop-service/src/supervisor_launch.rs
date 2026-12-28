@@ -180,7 +180,7 @@ impl Supervisor {
                                     "Wi-Fi: Windows is on 2.4 GHz (channel {}); scanning for a 5 GHz AP",
                                     net.channel
                                 ));
-                                s.rt.pending_join = Some(json!({"ssid":net.ssid,"inherited":true}));
+                                s.rt.pending_join = Some(json!({"ssid":net.ssid,"inherited":true,"wapi":false}));
                                 s.rt.pending_scan = Some(net.ssid)
                             } else {
                                 s.rt.net = Some(net)
