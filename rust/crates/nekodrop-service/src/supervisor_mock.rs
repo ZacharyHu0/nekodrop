@@ -1213,6 +1213,44 @@ fn retry_and_cancel() {
     assert!(!h.state().ops.contains(&"proxy".into()));
 }
 #[test]
+fn wlan_enterprise_rejoin_uses_only_the_inherited_session() {
+    let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);
+    let xml = "<WLANProfile><SSID><name>Campus</name></SSID><authentication>WPA2</authentication>
+        <useOneX>true</useOneX><OneX><authMode>machine</authMode><EAPConfig>
+        <EapHostConfig><EapMethod><Type>13</Type></EapMethod>
+        <Config><ServerValidation><ServerNames>radius.example</ServerNames>
+        <TrustedRootCA>0011223344556677889900112233445566778899</TrustedRootCA>
+        </ServerValidation></Config></EapHostConfig></EAPConfig></OneX></WLANProfile>";
+    h.state().current = Some(WlanNetwork {
+        ssid: "Campus".into(), bssid: "10:00:00:00:00:03".into(), channel: 36,
+        security: "WPA2-Enterprise".into(),
+        eap_profile: Some(crate::wlan::enterprise_eap(xml, "Campus", 6, None).unwrap()),
+        ..Default::default()
+    });
+    boot(&s, &h, t);
+    h.line(r#"{"event":"bss","ssid":"Campus","channel":36,"dbm":-40,"security":"wpa2-psk","bssid":"10:00:00:00:00:01"}"#);
+    h.line(r#"{"event":"bss","ssid":"Campus","channel":44,"dbm":-62,"security":"802.1x","bssid":"10:00:00:00:00:02"}"#);
+    h.line(r#"{"event":"scan","state":"done"}"#);
+    s.tick(t);
+    assert_eq!(s.snapshot()["networks"][0]["security"], "802.1x");
+    assert!(!s.snapshot().to_string().contains("radius.example"));
+    let mut join = json!({"do":"wifi-connect","ssid":"Campus","enterprise":true,"wapi":false});
+    join["password"] = json!("fixture-password");
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "unsupported-network:enterprise");
+    join["password"] = Value::Null;
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "");
+    {
+        let state = s.lock();
+        let net = state.rt.net.as_ref().unwrap();
+        assert_eq!(net.channel, 44);
+        assert!(net.eap_profile.is_some() && net.passphrase.is_none());
+        assert!(state.rt.known.find("Campus").is_none());
+    }
+    s.dispatch(1, &json!({"do":"wifi-forget","ssid":"Campus"}), t);
+    assert_eq!(s.dispatch(1, &join, t)[0]["error"], "unsupported-network:enterprise");
+}
+
+#[test]
 fn wapi_pin_survives_dispatch_scan_and_faster_wpa_lookalike() {
     for wapi in [false, true] {
         let (s, h, t) = setup(ServiceConfig::default(), ChipKind::Iwx);

@@ -201,6 +201,8 @@ struct SupervisorRuntime {
     commands: VecDeque<String>,
     known: KnownNetworks,
     net: Option<WlanNetwork>,
+    // Current Windows association only; never placed in KnownNetworks or sent to the UI.
+    enterprise: Option<WlanNetwork>,
     manual: bool,
     user_off: bool,
     station: bool,
@@ -275,6 +277,7 @@ impl SupervisorRuntime {
             commands: VecDeque::new(),
             known,
             net: None,
+            enterprise: None,
             manual: false,
             user_off: false,
             station: false,
@@ -1172,7 +1175,8 @@ impl Supervisor {
             "wifi-connect" => {
                 let request = json!({
                     "ssid":ssid, "password":cmd["password"], "auto":cmd["auto"],
-                    "hidden":cmd["hidden"], "wapi":cmd["wapi"].as_bool()
+                    "hidden":cmd["hidden"], "wapi":cmd["wapi"].as_bool(),
+                    "enterprise":cmd["enterprise"].as_bool()
                 });
                 let why = s.connect(&request, None, now);
                 replies.push(json!({"event":"wifi-connect","ssid":cmd["ssid"],"error":why}))
@@ -1190,6 +1194,9 @@ impl Supervisor {
             }
             "wifi-forget" => {
                 s.rt.known.forget(ssid);
+                if s.rt.enterprise.as_ref().is_some_and(|n| n.ssid == ssid) {
+                    s.rt.enterprise = None;
+                }
                 if s.ssid == ssid
                     || s.rt
                         .pending_join

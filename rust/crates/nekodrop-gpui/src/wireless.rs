@@ -191,7 +191,7 @@ fn security(sec: &str) -> String {
         "wapi-unsupported" => "WAPI".to_owned(),
         "owe" => L::t("wifi.sec.owe"),
         "802.1x" => L::t("wifi.sec.enterprise"),
-        "wep" => "WEP".to_owned(),
+        "wep" => "WEP / WPA".to_owned(),
         _ => sec.to_owned(),
     }
 }
@@ -636,6 +636,7 @@ fn localize_wifi_error(raw: &str) -> String {
         "tkip" => fix("wifi.unsupported.tkip"),
         "wep-or-wpa" | "wep" => fix("wifi.unsupported.wep"),
         "enterprise" | "802.1x" => L::t("wifi.unsupported.enterprise"),
+        "wapi" => L::t("wifi.unsupported.wapi"),
         "24ghz-only" | "2.4ghz-only" | "2.4ghz" => L::t("wifi.unsupported.24ghzOnly"),
         _ => raw.to_owned(),
     }
@@ -749,7 +750,13 @@ fn localize_wifi_error(raw: &str) -> String {
             };
 
             let wapi = sec == "wapi-psk";
-            let expanded = self.wlan.expanded.as_ref() == Some(&name)
+            let enterprise = sec == "802.1x";
+            let needs_profile = match sec {
+                "wep" => Some("unsupported-network:wep"),
+                "wapi-unsupported" => Some("unsupported-network:wapi"),
+                _ => None,
+            };
+            let expanded = !enterprise && needs_profile.is_none() && self.wlan.expanded.as_ref() == Some(&name)
                 && self.wlan.expanded_wapi.is_none_or(|p| p == wapi)
                 && n["connected"] != true;
             let open = matches!(sec, "open" | "owe");
@@ -803,9 +810,13 @@ fn localize_wifi_error(raw: &str) -> String {
                     cx,
                     move |s, _, cx| {
                         s.wlan.error.clear();
-                        if saved || open {
+                        if let Some(message) = needs_profile {
+                            s.wlan.error = message.to_owned();
+                            cx.notify();
+                        } else if saved || open || enterprise {
                             let mut cmd = join(&name, "", None, false);
                             cmd["wapi"] = json!(wapi);
+                            cmd["enterprise"] = json!(enterprise);
                             s.dispatch(Action::Service(cmd))
                         } else {
                             let next =
@@ -968,6 +979,8 @@ mod tests {
     fn wapi_label() {
         assert_eq!(security("wapi-psk"), "WAPI-PSK");
         assert_eq!(security("wapi-unsupported"), "WAPI");
+        assert!(super::security("802.1x").contains("802.1X"));
+        assert_eq!(super::security("wep"), "WEP / WPA");
     }
 
     #[test]

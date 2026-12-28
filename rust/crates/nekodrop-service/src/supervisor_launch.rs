@@ -122,6 +122,9 @@ impl Supervisor {
                 if let Some(net) = &data.current {
                     s.rt.windows_ssid = net.ssid.clone()
                 }
+                s.rt.enterprise = data.current.as_ref()
+                    .filter(|net| concurrent && net.eap_profile.is_some())
+                    .cloned();
                 if concurrent {
                     s.rt.known.import_profiles(data.saved);
                     if let Some(net) = data.current.as_ref().filter(|_| s.rt.user_off || s.rt.manual) {
@@ -180,7 +183,7 @@ impl Supervisor {
                                     "Wi-Fi: Windows is on 2.4 GHz (channel {}); scanning for a 5 GHz AP",
                                     net.channel
                                 ));
-                                s.rt.pending_join = Some(json!({"ssid":net.ssid,"inherited":true,"wapi":false}));
+                                s.rt.pending_join = Some(json!({"ssid":net.ssid,"inherited":true,"wapi":false,"enterprise":net.eap_profile.is_some()}));
                                 s.rt.pending_scan = Some(net.ssid)
                             } else {
                                 s.rt.net = Some(net)
