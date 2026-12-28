@@ -142,6 +142,11 @@ bool hmac_sha1(const uint8_t *key, size_t key_len, const uint8_t *data, size_t l
   return hmac_with(alg_sha1_hmac(), key, key_len, data, len, out, 20);
 }
 
+bool hmac_sha384(const uint8_t *key, size_t key_len, const uint8_t *data, size_t len, uint8_t out[48]) {
+  static const AlgHolder sha384(BCRYPT_SHA384_ALGORITHM, BCRYPT_ALG_HANDLE_HMAC_FLAG);
+  return hmac_with(sha384.h, key, key_len, data, len, out, 48);
+}
+
 bool hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t len, uint8_t out[32]) {
   return hmac_with(alg_sha256_hmac(), key, key_len, data, len, out, 32);
 }

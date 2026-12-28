@@ -17,6 +17,8 @@ namespace wpa3 {
 /* KDF-Hash-Length with HMAC-SHA256: `bits` of output (a multiple of 8). */
 bool kdf_sha256(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
                 size_t context_len, uint8_t *out, size_t bits);
+bool kdf_sha384(const uint8_t *key, size_t key_len, const char *label, const uint8_t *context,
+                size_t context_len, uint8_t *out, size_t bits);
 bool aes_cmac(const uint8_t key[16], const uint8_t *data, size_t len, uint8_t out[16]);
 
 /* A point on P-256 in big-endian x || y. */
