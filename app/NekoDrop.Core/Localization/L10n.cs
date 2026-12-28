@@ -613,8 +613,8 @@ public static class L
         // Settings
         ["set.title"] = ("nekodrop 设置", "nekodrop settings"),
         ["set.heading"] = ("设置", "Settings"),
-        ["mode.concurrent.hint"] = ("nekodrop 自己连接你当前的 Wi-Fi，同时保持 AirDrop 可用。支持 WPA2 个人版和开放网络；WPA3、企业网会自动改用“按需”。",
-                                    "nekodrop joins your current Wi-Fi itself and keeps AirDrop available. Works with WPA2-Personal and open networks; WPA3 and enterprise networks fall back to on demand."),
+        ["mode.concurrent.hint"] = ("nekodrop 自己连接你当前的 Wi-Fi，同时保持 AirDrop 可用。使用企业网时，请先在 Windows 中连接。",
+                                    "nekodrop joins your current Wi-Fi itself and keeps AirDrop available. For enterprise Wi-Fi, connect in Windows first."),
         ["mode.ondemand.hint"] = ("平时由 Windows 自己的 Wi-Fi 驱动正常上网；附近的 iPhone 打开 AirDrop、你发送文件或打开 nekodrop 主窗口时才接管网卡，空闲一段时间后交还，接管期间会短暂断网。",
                                   "Windows' own Wi-Fi driver runs Wi-Fi as usual; nekodrop takes the card when an iPhone nearby opens AirDrop, you send something or open the nekodrop window, and gives it back after a while idle. Wi-Fi drops while nekodrop has the card."),
         ["set.trusted"] = ("总是接受的设备", "Always accept from"),

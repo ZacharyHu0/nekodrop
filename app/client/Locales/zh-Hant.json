@@ -437,7 +437,7 @@
   "mode.ondemand.short": "傳檔案時才開 AirDrop",
   "mode.off.short": "關閉 AirDrop",
   "mode.recommended": "推薦",
-  "mode.concurrent.more": "工作列的 Wi-Fi 圖示會消失，換 Wi-Fi 請在 nekodrop 裡操作。WPA3 和企業 Wi-Fi 會自動改為「傳檔案時才開 AirDrop」。",
+  "mode.concurrent.more": "工作列的 Wi-Fi 圖示會消失。請在 nekodrop 切換網路。使用企業網路時，請先在 Windows 連線。",
   "mode.ondemand.more": "開啟 nekodrop 主視窗，或附近的 Apple 裝置開啟 AirDrop 時，也會短暫斷網。",
   "mode.concurrent.unsupported": "這張網卡不能一邊上網一邊用 AirDrop",
   "mode.fallback.card": "這張網卡不支援同時用，現在實際按「傳檔案時才開 AirDrop」運作。",

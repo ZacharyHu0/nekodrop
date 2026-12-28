@@ -502,7 +502,7 @@
   "mode.ondemand.short": "AirDrop під час обміну",
   "mode.off.short": "AirDrop вимкнено",
   "mode.recommended": "Рекомендовано",
-  "mode.concurrent.more": "Значок Wi-Fi зникне з панелі завдань. Змінюйте мережу в nekodrop. Для WPA3 і корпоративних мереж увімкнеться режим «AirDrop під час обміну».",
+  "mode.concurrent.more": "Значок Wi-Fi зникне з панелі завдань. Змінюйте мережу в nekodrop. До корпоративної мережі спершу підключіться у Windows.",
   "mode.ondemand.more": "Wi-Fi також ненадовго зникає, коли ви відкриваєте вікно nekodrop або пристрій Apple поблизу відкриває AirDrop.",
   "mode.concurrent.unsupported": "Ця карта не може залишатися в мережі під час роботи AirDrop",
   "mode.fallback.card": "Ця карта не може робити обидва одночасно, тому діє режим «AirDrop під час обміну».",

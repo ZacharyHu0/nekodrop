@@ -437,7 +437,7 @@
   "mode.ondemand.short": "AirDrop pendant le partage",
   "mode.off.short": "AirDrop désactivé",
   "mode.recommended": "Recommandé",
-  "mode.concurrent.more": "L’icône Wi-Fi disparaît de la barre des tâches. Changez de réseau dans nekodrop. Le Wi-Fi WPA3 ou d’entreprise passe en « AirDrop pendant le partage ».",
+  "mode.concurrent.more": "L’icône Wi-Fi disparaît de la barre des tâches. Changez de réseau dans nekodrop. Pour le Wi-Fi d’entreprise, connectez-vous d’abord sous Windows.",
   "mode.ondemand.more": "Le Wi-Fi se coupe aussi brièvement quand vous ouvrez la fenêtre nekodrop ou qu’un appareil Apple proche ouvre AirDrop.",
   "mode.concurrent.unsupported": "Cette carte ne peut pas rester en ligne pendant l’utilisation d’AirDrop",
   "mode.fallback.card": "Cette carte ne peut pas faire les deux à la fois : nekodrop fonctionne en « AirDrop pendant le partage ».",

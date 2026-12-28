@@ -357,6 +357,7 @@ mod tests {
             assert!(L::t_for(lang, "wifi.unsupported.wapi").contains("WAPI-PSK"));
             assert!(L::t_for(lang, "wifi.unsupported.wapi").contains("WAPI-CERT"));
             assert!(L::t_for(lang, "wifi.unsupported.enterprise").contains("802.1X"));
+            assert!(L::t_for(lang, "mode.concurrent.more").contains("Windows"));
         }
         assert_eq!(L::t_for("en", "link.groupName"), "Device group name");
         assert_eq!(L::t_for("zh", "link.groupName"), "设备组名称");

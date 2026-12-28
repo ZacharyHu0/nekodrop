@@ -141,11 +141,9 @@ impl Supervisor {
                             s.config
                                 .unsupported_networks
                                 .retain(|_, v| v.seen_utc > expired);
-                            if s.config.unsupported_networks.get(&net.ssid).is_some_and(|v| {
-                                (net.eap_profile.is_some() && v.reason == "enterprise")
-                                    || (net.wep.is_some() && v.reason == "wep-or-wpa")
-                                    || (net.windows_wpa.is_some() && matches!(v.reason.as_str(), "tkip-group" | "wep-or-wpa" | "no-ccmp"))
-                            }) {
+                            if s.config.unsupported_networks.get(&net.ssid)
+                                .is_some_and(|v| crate::wlan::retry_profile(&net, &v.reason))
+                            {
                                 s.config.unsupported_networks.remove(&net.ssid);
                             }
                             if let Some(reason) =

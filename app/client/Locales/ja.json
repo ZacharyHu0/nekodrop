@@ -437,7 +437,7 @@
   "mode.ondemand.short": "共有するときだけ AirDrop",
   "mode.off.short": "AirDrop をオフ",
   "mode.recommended": "おすすめ",
-  "mode.concurrent.more": "タスクバーの Wi-Fi アイコンは消えます。Wi-Fi の変更は nekodrop で行ってください。WPA3 と企業向け Wi-Fi では「共有するときだけ AirDrop」に自動で切り替わります。",
+  "mode.concurrent.more": "タスクバーの Wi-Fi アイコンは消えます。ネットワークは nekodrop で切り替えてください。企業向け Wi-Fi は先に Windows で接続してください。",
   "mode.ondemand.more": "nekodrop のウィンドウを開いたときや、近くの Apple デバイスが AirDrop を開いたときも、Wi-Fi が一時的に切れます。",
   "mode.concurrent.unsupported": "このカードはネット接続と AirDrop を同時に使えません",
   "mode.fallback.card": "このカードは同時に使えないため、「共有するときだけ AirDrop」で動作しています。",
