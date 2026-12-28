@@ -296,7 +296,10 @@ pub(crate) fn enterprise_eap(xml: &str, ssid: &str, auth: u32, console: Option<u
     {
         return None;
     }
-    let logon = match value(one_x, "authMode")?.trim() {
+    // OneX defaults to machineOrUser when authMode is omitted. Bind that
+    // case to a live console too: lack of a session is not machine consent.
+    let mode = value(one_x, "authMode");
+    let logon = match mode.as_deref().unwrap_or("machineOrUser").trim() {
         "machine" => None,
         "user" | "machineOrUser" => {
             // For tunneled passwords, only the profile's own Windows sign-in
@@ -356,6 +359,37 @@ pub fn wapi_method<'a>(security: &'a str, ssid: &str, bssid: &str) -> &'a str {
         2 | 3 if security == "wapi-mixed" => "wapi-psk",
         _ => "wapi-unsupported",
     }
+}
+
+/// A cached rejection from an older station must not hide a newly usable
+/// Windows profile. Do not clear unrelated hardware or band restrictions.
+pub fn retry_profile(n: &WlanNetwork, reason: &str) -> bool {
+    let personal = n.passphrase.is_some() || n.psk_hex.is_some();
+    match reason {
+        "enterprise" => n.eap_profile.is_some(),
+        "wep-or-wpa" => n.wep.is_some() || n.windows_wpa.is_some(),
+        "tkip-group" => n.windows_wpa.is_some(),
+        "WPA3" => n.security == "WPA3" && n.passphrase.is_some(),
+        "OWE" => n.security == "OWE" && n.open,
+        "no-ccmp" => n.windows_wpa.is_some() || n.eap_profile.is_some()
+            || (personal && matches!(n.security.as_str(), "WPA2-Personal" | "WPA3"))
+            || (n.open && n.security == "OWE"),
+        _ => false,
+    }
+}
+
+#[test]
+fn wlan_retry_only_when_a_matching_profile_is_available() {
+    let mut n = WlanNetwork { security: "WPA3".into(), ..Default::default() };
+    assert!(!retry_profile(&n, "WPA3"));
+    n.passphrase = Some("test-password".into());
+    assert!(retry_profile(&n, "WPA3") && retry_profile(&n, "no-ccmp"));
+    assert!(!retry_profile(&n, "enterprise") && !retry_profile(&n, "24ghz-only"));
+    n = WlanNetwork { security: "OWE".into(), open: true, ..Default::default() };
+    assert!(retry_profile(&n, "OWE"));
+    assert!(!retry_profile(&n, "WPA3"));
+    n.security = "open".into();
+    assert!(!retry_profile(&n, "OWE"));
 }
 
 /// Preflight only. A shared key lets the radio check the AP for CCMP or GCMP.
@@ -851,6 +885,14 @@ fn wlan_user_eap_keeps_the_explicit_windows_logon_policy() {
             assert!(parse(&profile.replace("</Config>", "<UserData>ignored</UserData></Config>"), Some(7)).is_none());
         }
     }
+    let default_mode = xml.replace("<authMode>user</authMode>", "");
+    assert!(parse(&default_mode, None).is_none());
+    assert_eq!(parse(&default_mode, Some(7)).unwrap().logon, Some(7));
+    assert!(parse(&xml.replace(">user<", ">guest<"), Some(7)).is_none());
+    let ttls = default_mode.replace(">13<", ">21<");
+    assert!(parse(&ttls, Some(7)).is_none());
+    let ttls = ttls.replace("</Config>", "<UseWinlogonCredentials>true</UseWinlogonCredentials></Config>");
+    assert_eq!(parse(&ttls, Some(7)).unwrap().logon, Some(7));
     let machine = xml.replace(">user<", ">machine<");
     assert!(parse(&machine, Some(7)).unwrap().logon.is_none());
 }

@@ -504,7 +504,7 @@
   "mode.ondemand.short": "AirDrop only when sharing",
   "mode.off.short": "AirDrop off",
   "mode.recommended": "Recommended",
-  "mode.concurrent.more": "The Wi-Fi icon leaves the taskbar. Change networks in nekodrop. WPA3 and enterprise Wi-Fi switch to “AirDrop only when sharing”.",
+  "mode.concurrent.more": "The Wi-Fi icon leaves the taskbar. Switch networks in nekodrop. For enterprise Wi-Fi, connect in Windows first.",
   "mode.ondemand.more": "Wi-Fi also drops briefly when you open the nekodrop window or a nearby Apple device opens AirDrop.",
   "mode.concurrent.unsupported": "This card can’t stay online while using AirDrop",
   "mode.fallback.card": "This card can’t do both at once, so nekodrop is running as “AirDrop only when sharing”.",

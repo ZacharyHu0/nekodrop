@@ -533,7 +533,7 @@ pub static STRINGS: &[(&str, &str, &str)] = &[
     ("mode.ondemand.short", "传文件时才开 AirDrop", "AirDrop only when sharing"),
     ("mode.off.short", "关闭 AirDrop", "AirDrop off"),
     ("mode.recommended", "推荐", "Recommended"),
-    ("mode.concurrent.more", "任务栏的 Wi-Fi 图标会消失，换 Wi-Fi 请在 nekodrop 里操作。WPA3 和企业 Wi-Fi 会自动改为「传文件时才开 AirDrop」。", "The Wi-Fi icon leaves the taskbar. Change networks in nekodrop. WPA3 and enterprise Wi-Fi switch to “AirDrop only when sharing”."),
+    ("mode.concurrent.more", "任务栏的 Wi-Fi 图标会消失，请在 nekodrop 里切换网络。使用企业网时，请先在 Windows 中连接。", "The Wi-Fi icon leaves the taskbar. Switch networks in nekodrop. For enterprise Wi-Fi, connect in Windows first."),
     ("mode.ondemand.more", "打开 nekodrop 主窗口，或附近的 Apple 设备打开 AirDrop 时，也会短暂断网。", "Wi-Fi also drops briefly when you open the nekodrop window or a nearby Apple device opens AirDrop."),
     ("mode.concurrent.unsupported", "这张网卡不能一边联网一边用 AirDrop", "This card can’t stay online while using AirDrop"),
     ("mode.fallback.card", "这张网卡不支持同时用，现在实际按「传文件时才开 AirDrop」运行。", "This card can’t do both at once, so nekodrop is running as “AirDrop only when sharing”."),
