@@ -190,6 +190,7 @@ private:
   void handle_mgmt(const RxFrame &f);
   void handle_data(const RxFrame &f);
   void deliver(const uint8_t *da, const uint8_t *sa, const uint8_t *body, size_t len, bool encrypted);
+  void eap_result(sta_eap::Peer::Action action, const std::vector<uint8_t> &reply);
   void handle_eapol(const uint8_t *body, size_t len, bool encrypted);
   bool send_eapol(const std::vector<uint8_t> &eapol, bool protect);
   void clear_link_keys(bool clear_master);
@@ -248,6 +249,7 @@ private:
   std::vector<uint8_t> _wep_challenge;
   sta_eap::Peer _eap;
   bool _eap_ready = false;
+  uint64_t _reauth_until = 0; // active EAP, then awaiting a fresh pairwise key
   unsigned _eap_starts = 0;
   uint64_t _next_logon_check = 0;
   std::array<uint8_t, 6> _addr{};

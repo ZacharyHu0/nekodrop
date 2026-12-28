@@ -343,6 +343,7 @@ void WifiStation::stop() {
   _wapi.clear();
   _eap.close();
   _eap_ready = false;
+  _reauth_until = 0;
   clear_link_keys(true);
   if (_state == State::Idle) return;
   _tap.set_connected(false);
@@ -358,6 +359,7 @@ void WifiStation::reset_join_state() {
   _wapi.clear();
   _eap.close();
   _eap_ready = false;
+  _reauth_until = 0;
   _eap_starts = 0;
   _next_logon_check = 0;
   clear_link_keys(!_cfg.eap_config.empty());
@@ -1447,6 +1449,7 @@ void WifiStation::handle_data(const RxFrame &f) {
   const bool qos = (f.data[0] & 0x88) == 0x88;
   const size_t qos_at = (flags & 0x03) == 0x03 ? 30 : 24;
   if (qos && qos_at < h && (f.data[qos_at] & 0x80)) {
+    if (enterprise() && group) return;
     if (!encrypted && !plain()) {
       if (_rx.not_llc++ < 5) _log("station: unencrypted A-MSDU dropped");
       return;
@@ -1501,6 +1504,10 @@ void WifiStation::deliver(const uint8_t *da, const uint8_t *sa, const uint8_t *b
   }
   if (ethertype == kEtherEapol) {
     if (wapi()) return;
+    // An EAP request must come from the authenticator, not bridged traffic.
+    // Never accept a group-key-protected request as a pairwise refresh.
+    if (enterprise() && (std::memcmp(sa, _cfg.bssid, 6) ||
+        (encrypted && std::memcmp(da, _addr.data(), 6)))) return;
     handle_eapol(body, len, encrypted);
     return;
   }
@@ -1770,7 +1777,7 @@ void WifiStation::on_ethernet(const uint8_t *frame, size_t len) {
   const bool from_air = std::memcmp(frame + 6, _addr.data(), 6) == 0;
   if (!from_tap && !from_air) return;
   const uint16_t ethertype = be16(frame + 12);
-  if (wapi() && (ethertype == kEtherWai || ethertype == kEtherEapol)) return;
+  if (ethertype == kEtherEapol || (wapi() && ethertype == kEtherWai)) return;
   const bool unicast = !(frame[0] & 1);
   if (unicast) _tx_unicast++;
   const bool protect = _keys_installed && !plain();
@@ -1993,27 +2000,46 @@ bool WifiStation::send_eapol(const std::vector<uint8_t> &eapol, bool protect) {
   return send_data(_cfg.bssid, kEtherEapol, eapol.data(), eapol.size(), protect);
 }
 
+void WifiStation::eap_result(sta_eap::Peer::Action action, const std::vector<uint8_t> &reply) {
+  switch (action) {
+  case sta_eap::Peer::Action::Reply:
+    send_eapol(reply, _keys_installed);
+    return;
+  case sta_eap::Peer::Action::Accepted:
+    if (_cfg.eap_logon && !sta_eap::same_console_logon(_cfg.eap_logon))
+      return fail("the Windows console logon changed during 802.1X authentication");
+    _eap_ready = true;
+    _eap.close();
+    if (_reauth_until) _reauth_until = _now + kHandshakeTimeoutUS;
+    else _state_since = _now;
+    return;
+  case sta_eap::Peer::Action::Failed:
+    return fail("Windows 802.1X authentication failed or requires user interaction");
+  default: return;
+  }
+}
+
 void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) {
-  if (enterprise() && !_eap_ready) {
-    if (_state != State::Handshake || encrypted || !sta_eap::valid_request(body, len)) return;
+  if (enterprise() && sta_eap::valid_request(body, len)) {
+    if (_state == State::Running) {
+      // Keep the existing data keys and packet counters during reauthentication.
+      // Only a protected Request/Identity can start a new Windows session.
+      if (!encrypted || !_keys_installed || _rekey || _install_at) return;
+      if (!_reauth_until) {
+        if (body[4] != 1 || body[8] != 1) return;
+        if (!_eap.begin(_cfg.eap_config, suite192(), _cfg.eap_logon))
+          return fail("Windows could not restart this 802.1X profile");
+        _reauth_until = _now + 30000000;
+        _eap_ready = false;
+      }
+    } else if (_state != State::Handshake || encrypted) return;
+    if (_eap_ready) return;
     _eap_starts = 0;
     std::vector<uint8_t> reply;
-    switch (_eap.process(body, len, reply, _pmk, sizeof(_pmk))) {
-    case sta_eap::Peer::Action::Reply:
-      send_eapol(reply, false);
-      return;
-    case sta_eap::Peer::Action::Accepted:
-      if (_cfg.eap_logon && !sta_eap::same_console_logon(_cfg.eap_logon))
-        return fail("the Windows console logon changed during 802.1X authentication");
-      _eap_ready = true;
-      _eap.close();
-      _state_since = _now;
-      return;
-    case sta_eap::Peer::Action::Failed:
-      return fail("Windows 802.1X authentication failed or requires user interaction");
-    default: return;
-    }
+    const auto action = _eap.process(body, len, reply, _pmk, sizeof(_pmk));
+    return eap_result(action, reply);
   }
+  if (enterprise() && !_eap_ready && !_reauth_until) return;
   const size_t header = key_header();
   if (plain() || wep() || len < header || body[1] != 3 || body[4] != (wpa1() ? 254 : 2)) return;
   /* Only while a handshake can be going on: a late message after a failed
@@ -2026,6 +2052,10 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
   const size_t total = 4 + be16(body + 2);
   if (total > len || total < header) return;
   const uint16_t info = be16(body + 5);
+  // GTK updates can still use the current PTK during EAP, but the pairwise
+  // exchange must start with a fresh M1 after Windows accepts the peer.
+  if (_reauth_until && (info & kKeyPairwise) &&
+      (!_eap_ready || (!_rekey && (info & kKeyMic)))) return;
   const uint16_t key_length = be16(body + 7);
   if (suite192() && (info & kKeyPairwise) && key_length != 32) return;
   if (wpa1() && key_length != sta_rsn::tk_len((info & kKeyPairwise) ? _pairwise : _group)) return;
@@ -2287,6 +2317,9 @@ void WifiStation::tick(uint64_t now_us) {
   /* Keys go in once message 4 has left, for the first handshake and for a
    * rekey alike (Codex review #2: rekeys used to be acknowledged and never
    * installed). */
+  if (_reauth_until && now_us >= _reauth_until && !_install_at)
+    return fail(_eap_ready ? "no new pairwise key after 802.1X reauthentication"
+                           : "802.1X reauthentication timed out");
   if (_install_at && now_us >= _install_at && (_state == State::Handshake || _state == State::Running)) {
     _install_at = 0;
     const bool rekey = _rekey;
@@ -2305,6 +2338,7 @@ void WifiStation::tick(uint64_t now_us) {
       return;
     }
     if (rekey) {
+      _reauth_until = 0;
       _log("station: pairwise key renewed");
     } else {
       _state = State::Running;
@@ -2317,7 +2351,9 @@ void WifiStation::tick(uint64_t now_us) {
   /* A rekey whose message 3 never came is given up; the PTK in use stays
    * (round 2 #9). The AP starts again or disconnects us, which rejoins. */
   if (_rekey && !_install_at && now_us - _rekey_since > kHandshakeTimeoutUS) {
-    _rekey = false;
+    _rekey = _m4_unsent = false;
+    _ptk_installed = true;
+    _last_reply.clear();
     _log("station: pairwise rekey did not finish; keeping the current key");
   }
   switch (_state) {
