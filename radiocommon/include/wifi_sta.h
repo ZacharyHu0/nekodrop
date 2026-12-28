@@ -7,7 +7,7 @@
  * WPA2-Personal (AKM 2, with management frame protection when the network
  * requires it), WPA2-Personal SHA-256 (AKM 6), WPA3-Personal (SAE, AKM 8,
  * hunting and pecking or H2E) and Enhanced Open (OWE, AKM 18).
- * Windows EAPHost machine profiles use AKM 1/5 or EAP-TLS with AKM 12.
+ * Windows EAPHost machine and console-user profiles use AKM 1/5 or EAP-TLS with AKM 12.
  * WAPI-PSK uses independent WAI/WPI keys and an explicit profile.
  * Static WEP requires an explicit Windows profile. No RSN-to-WEP fallback.
  */
@@ -41,6 +41,7 @@ struct StaConfig {
   std::string psk_hex;    /* 64 hex digits */
   bool open = false;
   std::string eap_config;
+  uint64_t eap_logon = 0; // zero means machine authentication
   std::optional<sta_wep::Profile> wep;
   sta_wpa::Profile legacy = sta_wpa::Profile::None;
   bool require_eap_sha256 = false, require_suite192 = false, require_wapi = false;
@@ -248,6 +249,7 @@ private:
   sta_eap::Peer _eap;
   bool _eap_ready = false;
   unsigned _eap_starts = 0;
+  uint64_t _next_logon_check = 0;
   std::array<uint8_t, 6> _addr{};
   std::array<uint8_t, 6> _tap_mac{};
   bool _mac_nat = false;

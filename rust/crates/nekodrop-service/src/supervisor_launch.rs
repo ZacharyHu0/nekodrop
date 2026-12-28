@@ -139,7 +139,7 @@ impl Supervisor {
                                 .unsupported_networks
                                 .retain(|_, v| v.seen_utc > expired);
                             if s.config.unsupported_networks.get(&net.ssid).is_some_and(|v| {
-                                (net.eap_machine.is_some() && v.reason == "enterprise")
+                                (net.eap_profile.is_some() && v.reason == "enterprise")
                                     || (net.wep.is_some() && v.reason == "wep-or-wpa")
                                     || (net.windows_wpa.is_some() && matches!(v.reason.as_str(), "tkip-group" | "wep-or-wpa" | "no-ccmp"))
                             }) {
@@ -161,7 +161,7 @@ impl Supervisor {
                                 self.save(&s);
                                 return Ok(());
                             }
-                            if net.eap_machine.is_none() && net.wep.is_none()
+                            if net.eap_profile.is_none() && net.wep.is_none()
                                 && matches!(net.windows_wpa, None | Some(crate::wlan::WindowsWpa::RsnCcmp))
                             {
                                 s.rt.known.remember(

@@ -201,7 +201,7 @@ impl SupervisorInner {
             channel: ap.channel,
             security,
             windows_gcmp256: false,
-            eap_machine: None,
+            eap_profile: None,
             wep: None,
             windows_wpa: None,
             passphrase: pass,
