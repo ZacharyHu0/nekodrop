@@ -84,6 +84,8 @@ public static class DemoCapture {
             $after = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
             $password = $after | Where-Object { $_.Current.IsPassword -and $_.Current.Name.StartsWith('Guest-5G') } | Select-Object -First 1
         } until ($password -or (Get-Date) -gt $until)
+        $after | Where-Object { $_.Current.IsPassword -or $_.Current.AutomationId -in 'control-16002','control-18002' } |
+            ForEach-Object { "expanded: $($_.Current.Name) protected=$($_.Current.IsPassword) id=$($_.Current.AutomationId)" }
         if (!$password -or !$password.Current.Name.Contains($words.'wifi.password')) { throw 'Missing network name on protected field' }
         CheckNetwork $after 16002 'Guest-5G' 'wifi.connect'
         CheckNetwork $after 18002 'Guest-5G' 'wifi.autoConnect'

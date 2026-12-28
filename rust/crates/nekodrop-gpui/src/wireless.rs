@@ -835,6 +835,7 @@ fn localize_wifi_error(raw: &str) -> String {
             if n["connected"] == true {
                 row = row.child(strong(txt(460., 29., 49., L::t("wifi.connected"), 12., TEAL)))
             } else {
+                // Keep UIA Invoke: aria_expanded would replace it with ExpandCollapse.
                 let target = name.clone();
                 row = row.child(click(
                     button(454., 13., 54., 30., L::t("wifi.connect"), false),
@@ -858,9 +859,7 @@ fn localize_wifi_error(raw: &str) -> String {
                             s.wlan.expanded_wapi = Some(wapi);
                         }
                     },
-                ).aria_label(network_action(&summary, "wifi.connect"))
-                    .when(!saved && !open && !enterprise && !cert && needs_profile.is_none(),
-                        |button| button.aria_expanded(expanded)));
+                ).aria_label(network_action(&summary, "wifi.connect")));
                 if expanded {
                     row = row
                         .child(
