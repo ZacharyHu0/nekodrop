@@ -336,15 +336,23 @@ mod tests {
         use tokio::time::{timeout, Duration};
         // An idle worker leaves reads pending on both streams. Resume after
         // the reported crash interval, then check the last lines and EOF.
-        let args = ["/d", "/q", "/c",
-            r#"echo {"event":"ready"}& set /p msg=& echo after-idle 1>&2& echo {"event":"bye"}"#]
-            .map(String::from);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("idle.cmd"), concat!(
+            "@echo off\r\n",
+            "echo {\"event\":\"ready\"}\r\n",
+            "set /p msg=\r\n",
+            "echo after-idle 1>&2\r\n",
+            "echo {\"event\":\"bye\"}\r\n",
+        )).unwrap();
+        let args = ["/d", "/q", "/c", "idle.cmd"].map(String::from);
         let mut worker = BridgeWorker::spawn(
-            Path::new(r"C:\Windows\System32\cmd.exe"), &args, None, &[],
+            Path::new(r"C:\Windows\System32\cmd.exe"), &args, Some(dir.path()), &[],
         ).unwrap();
         let mut log = worker.take_logs().unwrap();
         timeout(Duration::from_secs(65), async {
-            assert_eq!(worker.events.recv().await.unwrap()["event"], "ready");
+            let ready = timeout(Duration::from_secs(5), worker.events.recv())
+                .await.expect("no startup JSON").unwrap();
+            assert_eq!(ready["event"], "ready");
             tokio::time::sleep(Duration::from_secs(45)).await;
             worker.send_json(&serde_json::json!({"do":"quit"})).await.unwrap();
             assert_eq!(worker.events.recv().await.unwrap()["event"], "bye");
