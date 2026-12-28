@@ -15,8 +15,40 @@
 #include "rx_reorder.h"
 #include "wifi_scan_policy.h"
 #include "wifi_sta.h"
+#include "ccmp.h"
 
 namespace {
+
+void test_station_ciphers() {
+  using sta_rsn::Pairwise;
+  const uint8_t suites[] = {0, 15, 172, 8, 0, 15, 172, 9, 0, 15, 172, 4};
+  assert(sta_rsn::pairwise(suites, 1) == Pairwise::Gcmp128);
+  assert(sta_rsn::pairwise(suites, 2) == Pairwise::Gcmp256);
+  assert(sta_rsn::pairwise(suites, 3) == Pairwise::Ccmp128);
+  assert(sta_rsn::pairwise(suites, 3, true) == Pairwise::Gcmp256);
+  uint8_t tk[32] = {};
+  for (unsigned i = 0; i < 32; ++i) tk[i] = static_cast<uint8_t>(i);
+  ccmp::Key key;
+  assert(!key.set(tk, Pairwise::Other));
+  const uint8_t frame[] = {
+      0x88, 1, 0, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+      14, 15, 16, 17, 18, 19, 0, 0, 5, 0, 1, 2, 3, 4};
+  std::vector<uint8_t> wire, clear;
+  for (auto suite : {Pairwise::Ccmp128, Pairwise::Gcmp128, Pairwise::Gcmp256}) {
+    assert(key.set(tk, suite));
+    assert(!key.seal(frame, sizeof(frame), 1ULL << 48, 0, wire));
+    assert(key.seal(frame, sizeof(frame), 0x010203040506ULL, 0, wire));
+    assert(wire.size() == sizeof(frame) + 8 + (suite == Pairwise::Ccmp128 ? 8 : 16));
+    assert(ccmp::packet_number(&wire[26]) == 0x010203040506ULL);
+    assert(key.open(wire.data(), wire.size(), clear));
+    assert(clear.size() == sizeof(frame) + 8 && !std::memcmp(&clear[34], frame + 26, 4));
+    wire.back() ^= 1;
+    assert(!key.open(wire.data(), wire.size(), clear));
+    wire.back() ^= 1;
+    wire[10] ^= 1;
+    assert(!key.open(wire.data(), wire.size(), clear));
+  }
+}
 
 void test_sae_h2e() {
   const uint8_t sta[6] = {2, 0, 0, 0, 0, 1}, ap[6] = {2, 0, 0, 0, 0, 2};
@@ -395,6 +427,7 @@ void test_rx_ba_reorder_window_shift_and_invariants() {
 } // namespace
 
 int main() {
+  test_station_ciphers();
   test_sae_h2e();
   test_reorder_session_state();
   test_rx_ba_reorder_window_shift_and_invariants();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* CCMP-128 (IEEE 802.11-2016 12.5.3) on the host, with Windows CNG's AES-CCM:
+/* Host CCMP-128 and GCMP-128/256 using Windows CNG AES-CCM/GCM:
  * the MT7902 radio runs the card's sniffer and sends frames as given, so the
  * Wi-Fi station's frames are sealed and opened here instead of in the
  * firmware's key table. */
@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+#include "sta_rsn.h"
 
 namespace ccmp {
 
@@ -26,7 +27,7 @@ public:
   Key(const Key &) = delete;
   Key &operator=(const Key &) = delete;
 
-  bool set(const uint8_t tk[16]);
+  bool set(const uint8_t *tk, sta_rsn::Pairwise suite = sta_rsn::Pairwise::Ccmp128);
   void clear();
   bool valid() const { return _key != nullptr; }
 
@@ -39,6 +40,7 @@ public:
   bool open(const uint8_t *frame, size_t len, std::vector<uint8_t> &out) const;
 
 private:
+  sta_rsn::Pairwise _suite = sta_rsn::Pairwise::Other;
   void *_alg = nullptr, *_key = nullptr;
 };
 

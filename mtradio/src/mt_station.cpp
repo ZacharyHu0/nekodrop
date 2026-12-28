@@ -86,14 +86,19 @@ bool MtStation::sta_associated(uint16_t aid, uint8_t) {
 }
 
 bool MtStation::sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) {
+  return sta_set_rsn_key(group, key_index, key, sta_rsn::Pairwise::Ccmp128);
+}
+
+bool MtStation::sta_set_rsn_key(bool group, unsigned key_index, const uint8_t *key, sta_rsn::Pairwise suite) {
+  if (!sta_rsn::tk_len(suite) || key_index > 3) return false;
   if (group) {
     const unsigned id = key_index & 3;
     _rx_group_pn[id] = 0;
-    return _gtk[id].set(key);
+    return _gtk[id].set(key, suite);
   }
   _tx_pn = 0;
   std::memset(_rx_pn, 0, sizeof(_rx_pn));
-  return _ptk.set(key);
+  return _ptk.set(key, suite);
 }
 
 bool MtStation::sta_add_rx_ba(unsigned tid, uint16_t ssn, uint16_t window) {

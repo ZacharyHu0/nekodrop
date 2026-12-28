@@ -183,7 +183,7 @@ pub fn profile_xml(p: &SavedProfile, auth: &str) -> Option<String> {
         if p.auto_connect { "auto" } else { "manual" }
     ))
 }
-/// Preflight only. A shared key lets the radio check the AP for CCMP-128.
+/// Preflight only. A shared key lets the radio check the AP for CCMP or GCMP.
 pub fn unjoinable(n: &WlanNetwork) -> Option<&'static str> {
     if n.open || n.passphrase.is_some() || n.psk_hex.is_some() {
         return None;
@@ -463,12 +463,13 @@ pub fn current(read_key: bool, id: Option<Uuid>) -> Option<WlanNetwork> {
 // Windows reports the cipher of its current association, not the full RSN
 // suite list. A PSK or SAE network may also offer CCMP-128 to the radio.
 fn can_read_personal_key(auth: u32, cipher: u32) -> bool {
-    matches!(auth, 7 | 9) && matches!(cipher, 4 | 9)
+    matches!(auth, 7 | 9) && matches!(cipher, 4 | 8 | 9)
 }
 
 #[test]
 fn windows_gcmp256_does_not_rule_out_a_ccmp_association() {
     for auth in [7, 9] {
+        assert!(can_read_personal_key(auth, 8));
         assert!(can_read_personal_key(auth, 9));
         assert!(can_read_personal_key(auth, 4));
         assert!(!can_read_personal_key(auth, 2));
@@ -476,6 +477,7 @@ fn windows_gcmp256_does_not_rule_out_a_ccmp_association() {
     // WPA3 Enterprise 192-bit (8) is distinct from SAE (9).
     for auth in [1, 6, 8, 10, 11] {
         assert!(!can_read_personal_key(auth, 4));
+        assert!(!can_read_personal_key(auth, 8));
         assert!(!can_read_personal_key(auth, 9));
     }
 }
@@ -516,7 +518,7 @@ pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetw
                     _ => format!("auth {auth}"),
                 },
                 windows_gcmp256: cipher == 9,
-                open: matches!((auth, cipher), (1, 0) | (10, 4)),
+                open: matches!((auth, cipher), (1, 0) | (10, 4 | 8 | 9)),
                 ..Default::default()
             };
             if read_key && can_read_personal_key(auth, cipher) {

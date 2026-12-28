@@ -3,7 +3,7 @@
  * The Wi-Fi station that runs beside AWDL, host side: join, WPA2-PSK, and the
  * bridge between the access point and Windows' TAP adapter.
  *
- * Supported, all with CCMP in the firmware's key cache: open networks,
+ * Supported with CCMP or backend-dependent GCMP: open networks,
  * WPA2-Personal (AKM 2, with management frame protection when the network
  * requires it), WPA2-Personal SHA-256 (AKM 6), WPA3-Personal (SAE, AKM 8,
  * hunting and pecking or H2E) and Enhanced Open (OWE, AKM 18).
@@ -59,10 +59,11 @@ struct StaConfig {
 /* Beacon and probe response fields, independent of the radio and TAP. */
 struct WifiBeacon {
   void parse(const uint8_t *f, size_t len);
-  bool offers_ccmp128() const { return _ap_rsn && _ap_pairwise == sta_rsn::Pairwise::Ccmp128; }
+  bool offers_ccmp128() const { return _ap_rsn && _ap_group_cipher == 4 && _ap_pairwise == sta_rsn::Pairwise::Ccmp128; }
   bool _ap_rsn = false, _ap_ht = false, _ap_vht = false, _ap_2ss = false, _ap_wmm = false;
   sta_rsn::Pairwise _ap_pairwise = sta_rsn::Pairwise::Other;
   bool _ap_mfpc = false, _ap_mfpr = false, _ap_bip_cmac = true, _ap_h2e_only = false;
+  bool _ap_gcmp256 = false;
   bool _ap_h2e = false; /* RSNXE SAE H2E capability, distinct from the rates selector */
   bool _ap_rsn_any = false;      /* an RSN element at all, whatever its ciphers */
   uint8_t _ap_group_cipher = 0;  /* RSN group cipher suite type (2 TKIP, 4 CCMP), 0 unknown */
@@ -195,7 +196,7 @@ private:
   bool send_data(const uint8_t *da, uint16_t ethertype, const uint8_t *payload, size_t len, bool protect,
                  bool kick = true);
   void send_null(bool power_save);
-  bool derive_ptk(const uint8_t anonce[32], uint8_t out[48]);
+  bool derive_ptk(const uint8_t anonce[32], uint8_t out[64]);
   /* The KCK (and KEK at +16) of the handshake in progress: the pending PTK
    * during a rekey, else the one in use. */
   const uint8_t *kck() const { return _rekey ? _tptk : _ptk; }
@@ -233,6 +234,8 @@ private:
   /* Key management: AKM suite type in 00-0F-AC (0 = none, an open network). */
   enum class Akm : uint8_t { None = 0, Psk = 2, PskSha256 = 6, Sae = 8, Owe = 18 };
   Akm _akm = Akm::Psk;
+  // Fixed at join. Subsequent beacons must not change the negotiated key lengths.
+  sta_rsn::Pairwise _pairwise = sta_rsn::Pairwise::Ccmp128, _group = sta_rsn::Pairwise::Ccmp128;
   bool _pmf = false; /* management frame protection negotiated */
 
   bool _beacon_seen = false;
@@ -258,11 +261,11 @@ private:
 
   /* WPA2 */
   uint8_t _pmk[32] = {};
-  uint8_t _ptk[48] = {}; /* KCK 16 | KEK 16 | TK 16 */
-  uint8_t _tptk[48] = {}; /* a rekey's PTK until it is installed */
+  uint8_t _ptk[64] = {}; /* KCK 16 | KEK 16 | TK 16 or 32 */
+  uint8_t _tptk[64] = {}; /* a rekey's PTK until it is installed */
   bool _rekey = false, _ptk_installed = false;
   uint64_t _rekey_since = 0;
-  uint8_t _gtk_in_fw[16] = {}, _gtk_in_fw_idx = 0;
+  uint8_t _gtk_in_fw[32] = {}, _gtk_in_fw_idx = 0;
   bool _gtk_in_fw_valid = false;
   uint8_t _ba_token[8] = {}, _ba_token_valid = 0;
   uint16_t _ba_ssn[8] = {}, _ba_window[8] = {};

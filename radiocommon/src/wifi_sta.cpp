@@ -93,13 +93,13 @@ void put_be16(std::vector<uint8_t> &v, uint16_t x) {
 uint16_t be16(const uint8_t *p) { return static_cast<uint16_t>(p[0] << 8 | p[1]); }
 uint16_t le16(const uint8_t *p) { return static_cast<uint16_t>(p[0] | p[1] << 8); }
 
-/* CCMP pairwise and group with one AKM; RSN capabilities MFPC/MFPR when
+/* Negotiated pairwise and group with one AKM; RSN capabilities MFPC/MFPR when
  * management frames are protected. AKM 2 without PMF is the bytes nekodrop
  * always sent. */
-std::vector<uint8_t> build_rsn_ie(uint8_t akm, bool pmf) {
+std::vector<uint8_t> build_rsn_ie(uint8_t akm, bool pmf, uint8_t pairwise, uint8_t group) {
   const uint8_t caps = pmf ? 0xc0 : 0x00; /* MFPR | MFPC */
-  return {0x30, 0x14, 0x01, 0x00, 0x00, 0x0f, 0xac, 0x04, 0x01, 0x00, 0x00, 0x0f,
-          0xac, 0x04, 0x01, 0x00, 0x00, 0x0f, 0xac, akm,  caps, 0x00};
+  return {0x30, 0x14, 0x01, 0x00, 0x00, 0x0f, 0xac, group, 0x01, 0x00, 0x00, 0x0f,
+          0xac, pairwise, 0x01, 0x00, 0x00, 0x0f, 0xac, akm,  caps, 0x00};
 }
 
 uint64_t le48(const uint8_t *p) {
@@ -291,7 +291,10 @@ void WifiStation::reset_join_state() {
   _dhcp_bcast.reset(_cfg.open);
 }
 
-std::vector<uint8_t> WifiStation::rsn_ie() const { return build_rsn_ie(static_cast<uint8_t>(_akm), _pmf); }
+std::vector<uint8_t> WifiStation::rsn_ie() const {
+  return build_rsn_ie(static_cast<uint8_t>(_akm), _pmf, static_cast<uint8_t>(_pairwise),
+                      static_cast<uint8_t>(_group));
+}
 
 const char *WifiStation::akm_name() const {
   switch (_akm) {
@@ -309,9 +312,21 @@ const char *WifiStation::akm_name() const {
 std::string WifiStation::choose_akm() {
   _pmf = false;
   const auto has = [&](unsigned akm) { return (_ap_akms >> akm) & 1; };
-  if (_cfg.windows_gcmp256 && (!_beacon_seen || !offers_ccmp128())) {
-    if (_beacon_seen) _unsupported = "gcmp-256";
-    return "Windows used GCMP-256 and the AP has not advertised CCMP-128 for both group and pairwise traffic";
+  using Cipher = sta_rsn::Pairwise;
+  _pairwise = _group = Cipher::Ccmp128;
+  if (_cfg.windows_gcmp256 && (!_beacon_seen || !_ap_rsn))
+    return "waiting for the access point's GCMP or CCMP advertisement";
+  if (_beacon_seen && _ap_rsn_any) {
+    _group = sta_rsn::cipher(_ap_group_cipher);
+    _pairwise = _cfg.windows_gcmp256 && _ap_gcmp256 && _dev.sta_gcmp() ? Cipher::Gcmp256 : _ap_pairwise;
+    if (_group == Cipher::Other || _pairwise == Cipher::Other) {
+      _unsupported = "no-ccmp";
+      return "no supported pairwise or group cipher";
+    }
+    if ((_pairwise != Cipher::Ccmp128 || _group != Cipher::Ccmp128) && !_dev.sta_gcmp()) {
+      _unsupported = _pairwise == Cipher::Gcmp256 || _group == Cipher::Gcmp256 ? "gcmp-256" : "no-ccmp";
+      return "this radio backend cannot install GCMP keys";
+    }
   }
   _sae_h2e = false;
   if (_cfg.require_sae && (!_beacon_seen || !_ap_rsn || !has(8)))
@@ -323,19 +338,12 @@ std::string WifiStation::choose_akm() {
       return "the selected network is not open or Enhanced Open";
     _akm = Akm::None;
     if (_beacon_seen && _ap_rsn && has(18)) {
-      if (_ap_pairwise != sta_rsn::Pairwise::Ccmp128) return "the network does not offer CCMP";
+      if (!_ap_mfpc) return "Enhanced Open requires management frame protection";
       _akm = Akm::Owe;
       _pmf = true;
     }
   } else if (!_beacon_seen || !_ap_rsn) {
     _akm = Akm::Psk; /* no beacon yet: try WPA2, as always */
-  } else if (_ap_pairwise != sta_rsn::Pairwise::Ccmp128) {
-    if (_ap_pairwise == sta_rsn::Pairwise::Gcmp256) {
-      _unsupported = "gcmp-256";
-      return "GCMP-256 without pairwise CCMP-128 is unsupported";
-    }
-    _unsupported = "no-ccmp";
-    return "the network does not offer pairwise CCMP-128";
   } else if (has(8) && !_cfg.passphrase.empty() && _ap_mfpc) {
     _akm = Akm::Sae;
     _sae_h2e = _ap_h2e || _ap_h2e_only;
@@ -362,9 +370,9 @@ std::string WifiStation::choose_akm() {
 /* The group key into the firmware, unless that very key is already there:
  * a reinstall resets its sequence counters for nothing (round 2 #1). */
 bool WifiStation::install_gtk() {
-  if (_gtk_in_fw_valid && _gtk_in_fw_idx == _gtk_index && std::memcmp(_gtk_in_fw, _gtk, 16) == 0) return true;
-  if (!_dev.sta_set_key(true, _gtk_index, _gtk)) return false;
-  std::memcpy(_gtk_in_fw, _gtk, 16);
+  if (_gtk_in_fw_valid && _gtk_in_fw_idx == _gtk_index && std::memcmp(_gtk_in_fw, _gtk, _gtk_len) == 0) return true;
+  if (!_dev.sta_set_rsn_key(true, _gtk_index, _gtk, _group)) return false;
+  std::memcpy(_gtk_in_fw, _gtk, _gtk_len);
   _gtk_in_fw_idx = static_cast<uint8_t>(_gtk_index);
   _gtk_in_fw_valid = true;
   return true;
@@ -421,7 +429,7 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
   _beacon_int = le16(f + 32);
   _ap_capab = le16(f + 34);
   _ap_rsn = _ap_ht = _ap_vht = _ap_2ss = _ap_wmm = false;
-  _ap_rsn_any = false;
+  _ap_gcmp256 = _ap_rsn_any = false;
   _ap_group_cipher = 0;
   _ap_ht_cap = 0;
   _ap_ampdu = 0;
@@ -451,11 +459,9 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
     }
     else if (id == 48 && n >= 18) {
       /* RSN (9.4.2.25): version, group cipher, pairwise ciphers, AKMs,
-       * capabilities, PMKIDs, group management cipher. The group cipher
-       * must be CCMP, as before. */
+       * capabilities, PMKIDs, group management cipher. */
       _ap_rsn_raw.assign(v, v + std::min<size_t>(n, 64));
-      const bool ccmp = std::memcmp(v + 2, kRsnOui, 3) == 0 && v[5] == 4;
-      _ap_rsn = ccmp;
+      _ap_rsn = _ap_gcmp256 = false;
       _ap_rsn_any = true;
       _ap_group_cipher = std::memcmp(v + 2, kRsnOui, 3) == 0 ? v[5] : 0xff;
       size_t o = 6;
@@ -470,7 +476,10 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
       const unsigned nakm = le16(v + o);
       o += 2;
       if (nakm > (n - o) / 4) continue;
+      if (le16(v) != 1 || !npair || !nakm) continue;
+      _ap_rsn = sta_rsn::cipher(_ap_group_cipher) != sta_rsn::Pairwise::Other;
       _ap_pairwise = sta_rsn::pairwise(suites, npair);
+      _ap_gcmp256 = sta_rsn::pairwise(suites, npair, true) == sta_rsn::Pairwise::Gcmp256;
       for (unsigned k = 0; k < nakm; k++, o += 4)
         if (std::memcmp(v + o, kRsnOui, 3) == 0 && v[o + 3] < 32) _ap_akms |= 1u << v[o + 3];
       if (o + 2 <= n) {
@@ -756,7 +765,7 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
      * the CCMP header in place, as for data. Read it without. */
     constexpr uint16_t ok = kStaRxDecDone | kStaRxMicOk;
     if (!_pmf || (in.status & ok) != ok || in.len < 24 + 8) return;
-    const size_t end = in.len - (in.mic_stripped ? 0 : 8);
+    const size_t end = in.len - (in.mic_stripped ? 0 : sta_rsn::mic_len(_pairwise));
     if (end < 24 + 8) return;
     clear.assign(in.data, in.data + 24);
     clear[1] &= static_cast<uint8_t>(~0x40);
@@ -1066,8 +1075,9 @@ void WifiStation::handle_data(const RxFrame &f) {
     body += 8; /* CCMP header stays in place */
     len -= 8;
     if (!f.mic_stripped) {
-      if (len < 8) return;
-      len -= 8;
+      const auto mic = sta_rsn::mic_len(group ? _group : _pairwise);
+      if (len < mic) return;
+      len -= mic;
     }
   } else if (!plain()) {
     /* Unencrypted frames on a protected network are valid only during the
@@ -1496,7 +1506,7 @@ void WifiStation::on_ethernet(const uint8_t *frame, size_t len) {
 
 /* ---------------------------------------------------------------- WPA2 */
 
-bool WifiStation::derive_ptk(const uint8_t anonce[32], uint8_t out[48]) {
+bool WifiStation::derive_ptk(const uint8_t anonce[32], uint8_t out[64]) {
   uint8_t data[6 + 6 + 32 + 32];
   const bool ap_low = std::memcmp(_cfg.bssid, _addr.data(), 6) < 0;
   std::memcpy(data, ap_low ? _cfg.bssid : _addr.data(), 6);
@@ -1504,8 +1514,9 @@ bool WifiStation::derive_ptk(const uint8_t anonce[32], uint8_t out[48]) {
   const bool a_low = std::memcmp(anonce, _snonce, 32) < 0;
   std::memcpy(data + 12, a_low ? anonce : _snonce, 32);
   std::memcpy(data + 44, a_low ? _snonce : anonce, 32);
-  if (_akm == Akm::Psk) return crypto::prf_sha1(_pmk, 32, "Pairwise key expansion", data, sizeof(data), out, 48);
-  return wpa3::kdf_sha256(_pmk, 32, "Pairwise key expansion", data, sizeof(data), out, 384);
+  const unsigned bytes = 32 + sta_rsn::tk_len(_pairwise);
+  if (_akm == Akm::Psk) return crypto::prf_sha1(_pmk, 32, "Pairwise key expansion", data, sizeof(data), out, bytes);
+  return wpa3::kdf_sha256(_pmk, 32, "Pairwise key expansion", data, sizeof(data), out, bytes * 8);
 }
 
 /* EAPOL-Key layout (12.7.2): version, type 3, length; descriptor 2; key info
@@ -1516,11 +1527,12 @@ bool WifiStation::take_gtk(const std::vector<uint8_t> &plain) {
     const uint8_t id = plain[i], n = plain[i + 1];
     if (id == 0xdd && n == 0) break; /* padding */
     if (i + 2 + n > plain.size()) break;
-    /* GTK KDE: OUI 00-0F-AC, type 1, key ID byte, reserved, key. CCMP: 16 bytes. */
-    if (id == 0xdd && n == 6 + 16 && std::memcmp(&plain[i + 2], kRsnOui, 3) == 0 && plain[i + 5] == 1) {
+    /* GTK KDE: OUI 00-0F-AC, type 1, key ID byte, reserved, key. */
+    const unsigned key_len = sta_rsn::tk_len(_group);
+    if (id == 0xdd && n == 6 + key_len && std::memcmp(&plain[i + 2], kRsnOui, 3) == 0 && plain[i + 5] == 1) {
       _gtk_index = plain[i + 6] & 3;
-      _gtk_len = 16;
-      std::memcpy(_gtk, &plain[i + 8], 16);
+      _gtk_len = key_len;
+      std::memcpy(_gtk, &plain[i + 8], key_len);
       return true;
     }
     i += 2 + n;
@@ -1719,7 +1731,7 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
      * keys go in before message 4 leaves, as mac80211 does. Installed after
      * it, everything the AP sends in between (the DHCP OFFER included) is
      * lost for want of a key. Message 4 itself still goes out in the clear. */
-    if (!_dev.sta_set_key(false, 0, _ptk + 32)) return fail("could not install the pairwise key");
+    if (!_dev.sta_set_rsn_key(false, 0, _ptk + 32, _pairwise)) return fail("could not install the pairwise key");
     _ptk_installed = true;
     if (_gtk_len && !install_gtk()) return fail("could not install the group key");
     if (!install_igtk()) return fail("could not install the integrity group key");
@@ -1808,7 +1820,7 @@ void WifiStation::tick(uint64_t now_us) {
       std::memcpy(_ptk, _tptk, sizeof(_ptk));
       _rekey = false;
     }
-    if (!_dev.sta_set_key(false, 0, _ptk + 32)) return fail("could not install the pairwise key");
+    if (!_dev.sta_set_rsn_key(false, 0, _ptk + 32, _pairwise)) return fail("could not install the pairwise key");
     _ptk_installed = true;
     if (_gtk_len && !install_gtk()) return fail("could not install the group key");
     if (!install_igtk()) return fail("could not install the integrity group key");
@@ -1845,13 +1857,10 @@ void WifiStation::tick(uint64_t now_us) {
          * router keeps TKIP as its group cipher although clients use CCMP. */
         if (_ap_rsn_any && _ap_group_cipher == 2 && _ap_pairwise == sta_rsn::Pairwise::Ccmp128) {
           _unsupported = "tkip-group";
-          fail("the network is WPA/WPA2 mixed (CCMP for us, TKIP for broadcasts); only CCMP is supported");
-        } else if (_ap_rsn_any && _ap_group_cipher == 9) {
-          _unsupported = "gcmp-256";
-          fail("GCMP-256 group traffic is unsupported; Concurrent needs CCMP-128");
+          fail("the network is WPA/WPA2 mixed (CCMP for us, TKIP for broadcasts); TKIP group keys are unavailable");
         } else if (_ap_rsn_any) {
           _unsupported = "no-ccmp";
-          fail("the network does not offer CCMP-128 for group traffic");
+          fail("invalid RSN or unsupported group cipher");
         } else {
           _unsupported = "wep-or-wpa";
           fail("the network uses WEP or WPA (version 1), which are not supported");

@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "radio_backend.h"
+#include "sta_rsn.h"
 
 /* RxFrame::status bits WifiStation reads for a protected frame: decrypted,
  * MIC good (the Intel values, IWX_RX_MPDU_RES_STATUS_DEC_DONE and _MIC_OK).
@@ -30,6 +31,10 @@ public:
   /* What association agreed on (HT/VHT/width), before sta_associated. */
   virtual void sta_join_update(const StaParams &p) = 0;
   virtual bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) = 0;
+  virtual bool sta_gcmp() const { return false; }
+  virtual bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *key, sta_rsn::Pairwise suite) {
+    return suite == sta_rsn::Pairwise::Ccmp128 && sta_set_key(group, id, key);
+  }
   virtual bool sta_set_mfp(bool on) = 0;
   /* The first 4-way handshake may install the keys before message 4 leaves:
    * only for a radio that still sends that frame in the clear when asked. */
@@ -91,6 +96,15 @@ public:
   void sta_join_update(const StaParams &p) override { _dev.sta_join_update(p); }
   bool sta_set_key(bool group, unsigned key_index, const uint8_t key[16]) override {
     return _dev.sta_set_key(group, key_index, key);
+  }
+  bool sta_gcmp() const override {
+    if constexpr (requires { _dev.sta_gcmp(); }) return _dev.sta_gcmp();
+    return false;
+  }
+  bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *key, sta_rsn::Pairwise suite) override {
+    if constexpr (requires { _dev.sta_set_rsn_key(group, id, key, suite); })
+      return _dev.sta_set_rsn_key(group, id, key, suite);
+    return StaDevice::sta_set_rsn_key(group, id, key, suite);
   }
   bool sta_set_mfp(bool on) override { return _dev.sta_set_mfp(on); }
   bool sta_keys_before_m4() const override { return keys_before_m4_impl(_dev, 0); }
