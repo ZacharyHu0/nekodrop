@@ -330,6 +330,31 @@ pub fn lan_firewall_spec(module_id: &str) -> FirewallRuleSpec {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn bridge_idle_output_and_eof() {
+        use tokio::time::{timeout, Duration};
+        // An idle worker leaves reads pending on both streams. Resume after
+        // the reported crash interval, then check the last lines and EOF.
+        let args = ["/d", "/q", "/c",
+            r#"echo {"event":"ready"}& set /p msg=& echo after-idle 1>&2& echo {"event":"bye"}"#]
+            .map(String::from);
+        let mut worker = BridgeWorker::spawn(
+            Path::new(r"C:\Windows\System32\cmd.exe"), &args, None, &[],
+        ).unwrap();
+        let mut log = worker.take_logs().unwrap();
+        timeout(Duration::from_secs(65), async {
+            assert_eq!(worker.events.recv().await.unwrap()["event"], "ready");
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            worker.send_json(&serde_json::json!({"do":"quit"})).await.unwrap();
+            assert_eq!(worker.events.recv().await.unwrap()["event"], "bye");
+            assert_eq!(log.recv().await.unwrap(), "after-idle");
+            assert!(worker.child.wait().await.unwrap().success());
+            assert!(worker.events.recv().await.is_none());
+            assert!(log.recv().await.is_none());
+        }).await.expect("bridge pipe drain timed out");
+    }
+
     #[test]
     fn safe_package_path_blocks_traversal() {
         assert!(safe_package_rel_path("../evil.exe").is_none());

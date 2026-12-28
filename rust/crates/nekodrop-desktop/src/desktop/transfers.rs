@@ -1490,6 +1490,18 @@ mod transfer_parity {
     use super::*;
 
     #[test]
+    fn huawei_auto_accept_requires_everyone() {
+        let offer = json!({"waits": true, "contact": false});
+        assert!(auto_accept_offer("huawei", &offer, "everyone", false));
+        for mode in ["off", "contacts", ""] {
+            assert!(!auto_accept_offer("huawei", &offer, mode, false));
+            let flags = json!({"waits": true, "contact": true, "trusted": true});
+            assert!(!auto_accept_offer("huawei", &flags, mode, true));
+        }
+        assert!(!auto_accept_offer("unknown", &offer, "everyone", false));
+    }
+
+    #[test]
     fn public_xiaomi_only_auto_accepts_in_everyone_mode() {
         let public = json!({"public": true, "trusted": false, "waits": true});
         assert!(auto_accept_offer("xiaomi-lyra", &public, "everyone", false));
