@@ -12,6 +12,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Independent Suite B 192-bit AP fixture
+        run: python .github/suite192-fixture.py
       - name: OpenSSL SM4 reference for synthetic WPI frames
         run: python .github/wpi-fixture.py
       - run: cargo test --locked --manifest-path radiocommon/security/Cargo.toml
