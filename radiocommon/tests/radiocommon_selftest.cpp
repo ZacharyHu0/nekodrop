@@ -17,6 +17,77 @@
 #include "wifi_sta.h"
 #include "ccmp.h"
 
+struct StationNegotiationTest final : StaDevice {
+  StaParams params{};
+  bool allow_gcmp = true;
+  bool sta_join(const StaParams &) override { return false; }
+  bool sta_associated(uint16_t, uint8_t) override { return false; }
+  void sta_join_update(const StaParams &) override {}
+  bool sta_set_key(bool, unsigned, const uint8_t *) override { return false; }
+  bool sta_gcmp() const override { return allow_gcmp; }
+  bool sta_set_mfp(bool) override { return false; }
+  bool sta_set_igtk(unsigned, const uint8_t *, uint64_t) override { return false; }
+  bool sta_rate_control() override { return false; }
+  bool sta_tlc() const override { return false; }
+  int sta_transmit(const uint8_t *, size_t, const TxRate &, bool) override { return -1; }
+  bool sta_add_rx_ba(unsigned, uint16_t, uint16_t) override { return false; }
+  bool sta_remove_rx_ba(unsigned) override { return false; }
+  void sta_leave() override {}
+  const StaParams &sta_params() const override { return params; }
+
+  void run() {
+    using Akm = WifiStation::Akm;
+    WifiStation s(*this, [](const std::string &) {});
+    s._beacon_seen = true;
+    s._cfg.passphrase = "test-password";
+    auto beacon = [&](uint8_t group, uint8_t pair, uint8_t first, uint8_t second, uint8_t caps) {
+      std::vector<uint8_t> frame(36);
+      frame.insert(frame.end(), {48, 24, 1, 0, 0, 15, 172, group, 1, 0, 0, 15, 172, pair,
+                                 2, 0, 0, 15, 172, first, 0, 15, 172, second, caps, 0, 244, 1, 32});
+      s.parse(frame.data(), frame.size());
+    };
+    beacon(4, 4, 2, 8, 128);
+    assert(s.choose_akm().empty() && s._akm == Akm::Sae && s._sae_h2e && s._pmf);
+    assert(s.matches_rsnxe({244, 1, 32, 221, 0}));
+    assert(!s.matches_rsnxe({}) && !s.matches_rsnxe({244, 1, 0}));
+    assert(!s.matches_rsnxe({244, 1, 32, 244, 1, 32}));
+    s._cfg.passphrase.clear();
+    s._cfg.psk_hex.assign(64, '0');
+    assert(s.choose_akm().empty() && s._akm == Akm::Psk && !s._sae_h2e);
+    s._cfg.require_sae = true;
+    assert(!s.choose_akm().empty());
+    s._cfg = {};
+    s._cfg.open = s._cfg.require_owe = true;
+    assert(!s.choose_akm().empty());
+    beacon(4, 8, 18, 18, 128);
+    assert(s.choose_akm().empty() && s._akm == Akm::Owe && s.key_version() == 0);
+    assert(s._rsn_ie[7] == 4 && s._rsn_ie[13] == 8);
+    allow_gcmp = false;
+    assert(!s.choose_akm().empty());
+    allow_gcmp = true;
+    s._cfg = {};
+    s._cfg.passphrase = "test-password";
+    beacon(9, 9, 6, 2, 128);
+    assert(s.choose_akm().empty() && s._akm == Akm::PskSha256 && s.key_version() == 3);
+    assert(s._rsn_ie[7] == 9 && s._rsn_ie[13] == 9);
+    std::vector<uint8_t> gtk{221, 22, 0, 15, 172, 1, 1, 0};
+    gtk.resize(24);
+    assert(!s.take_gtk(gtk));
+    gtk[1] = 38;
+    gtk.resize(40);
+    assert(s.take_gtk(gtk) && s._gtk_len == 32);
+    s._cfg = {};
+    s._cfg.eap_config = "fixture";
+    assert(!s.choose_akm().empty());
+    beacon(4, 4, 1, 1, 0);
+    assert(s.choose_akm().empty() && s._akm == Akm::Eap && s.key_version() == 2);
+    s._cfg.require_eap_sha256 = true;
+    assert(!s.choose_akm().empty());
+    beacon(4, 4, 1, 5, 192);
+    assert(s.choose_akm().empty() && s._akm == Akm::EapSha256 && s.key_version() == 3);
+  }
+};
+
 namespace {
 
 void test_enterprise_peer() {
@@ -457,6 +528,7 @@ void test_rx_ba_reorder_window_shift_and_invariants() {
 } // namespace
 
 int main() {
+  StationNegotiationTest{}.run();
   test_enterprise_peer();
   test_station_ciphers();
   test_sae_h2e();

@@ -72,7 +72,8 @@ struct WifiBeacon {
   uint8_t _ap_group_cipher = 0;  /* RSN group cipher suite type (2 TKIP, 4 CCMP), 0 unknown */
   uint32_t _ap_akms = 0; /* bit n: AKM 00-0F-AC:n offered */
   uint16_t _ap_rsn_caps = 0;
-  std::vector<uint8_t> _ap_rsn_raw;
+  std::vector<uint8_t> _ap_rsn_raw, _ap_rsnxe;
+  bool _bad_rsnxe = false;
   uint16_t _ap_capab = 0, _beacon_int = 100;
   uint8_t _dtim = 1;
   uint8_t _dtim_count = 0; /* TIM element's DTIM count of the last beacon */
@@ -85,6 +86,7 @@ struct WifiBeacon {
 };
 
 class WifiStation : private WifiBeacon {
+  friend struct StationNegotiationTest;
 public:
   using Logger = std::function<void(const std::string &)>;
   enum class State { Idle, Listening, Authenticating, Associating, Handshake, Running, Failed };
@@ -288,7 +290,8 @@ private:
   uint64_t _install_at = 0;
   uint8_t _gtk[32] = {};
   unsigned _gtk_len = 0, _gtk_index = 1;
-  std::vector<uint8_t> _rsn_ie;
+  std::vector<uint8_t> _rsn_ie, _join_rsnxe;
+  bool matches_rsnxe(const std::vector<uint8_t> &key_data) const;
 
   std::deque<std::vector<uint8_t>> _addba_answers;
   /* Station TX Block Ack (TID 0, A-MPDU) gated by _cfg.block_ack. */
