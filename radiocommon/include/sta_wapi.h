@@ -22,6 +22,8 @@ struct Identity {
   Bytes der, id;
   Point key{};
 };
+bool decode_pinned(Identity &id);
+bool sign_wai(uintptr_t handle, const Bytes &body, Signature &sig);
 struct Profile {
   Identity client, ap, authority;
   virtual ~Profile() = default;
