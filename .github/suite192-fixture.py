@@ -20,3 +20,21 @@ def packet(info, seq, nonce, data):
 print("SUITE192 ptk", ptk.hex())
 print("SUITE192 m3",packet(0x13c8,2,bytes(range(32)),wrapped).hex())
 print("SUITE192 m4",packet(0x308,2,bytes(32),b"").hex())
+
+# Independent tags for synthetic group management frames with nonzero IPN.
+for width in (16, 8):
+    key = bytes(range(96, 96+2*width))
+    ipn = bytes.fromhex("020203040506")
+    aa = bytes.fromhex("020000000001")
+    frame = bytes.fromhex("a0000000ffffffffffff")+aa+aa+bytes.fromhex("000008004c")+bytes([8+width,4,0])+ipn
+    aad = frame[:2]+frame[4:22]+frame[24:]+bytes(width)
+    if width == 16:
+        mic = subprocess.check_output(["node","-e","""
+const c = require("crypto").createCipheriv("aes-256-gcm",Buffer.from(process.argv[1],"hex"),Buffer.from(process.argv[2],"hex"));
+c.setAAD(require("fs").readFileSync(0));
+c.final();
+process.stdout.write(c.getAuthTag());
+""",key.hex(),(aa+ipn[::-1]).hex()],input=aad)
+    else:
+        mic = subprocess.check_output(["openssl","dgst","-mac","cmac","-macopt","cipher:aes-128-cbc","-macopt","hexkey:"+key.hex(),"-binary"],input=aad)[:width]
+    print("BIP",width,(frame+mic).hex())
