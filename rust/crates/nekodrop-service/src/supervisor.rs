@@ -1170,7 +1170,10 @@ impl Supervisor {
             }
             "wifi-scan" => s.scan(ssid, false, now),
             "wifi-connect" => {
-                let request = json!({"ssid":ssid,"password":cmd["password"],"auto":cmd["auto"],"hidden":cmd["hidden"]});
+                let request = json!({
+                    "ssid":ssid, "password":cmd["password"], "auto":cmd["auto"],
+                    "hidden":cmd["hidden"], "wapi":cmd["wapi"].as_bool()
+                });
                 let why = s.connect(&request, None, now);
                 replies.push(json!({"event":"wifi-connect","ssid":cmd["ssid"],"error":why}))
             }
