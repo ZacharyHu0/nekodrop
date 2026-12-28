@@ -5,6 +5,7 @@
  * firmware's key table. */
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -19,6 +20,38 @@ size_t header_len(const uint8_t *f, size_t len);
 
 /* The 48-bit packet number in a CCMP header. */
 uint64_t packet_number(const uint8_t hdr[8]);
+
+// MediaTek decrypts before reordering and commits PNs on delivery.
+// A buffered MPDU belongs to the key generation that opened it, not
+// whichever key happens to be in the same slot when a BA gap closes.
+class Replay {
+public:
+  struct Stamp {
+    unsigned slot = 0, queue = 0;
+    uint64_t generation = 0;
+  };
+  void install(bool group, unsigned id, uint64_t rsc) {
+    auto &key = _keys[group ? id : 4];
+    ++key.generation;
+    key.pn.fill(rsc);
+  }
+  Stamp stamp(bool group, unsigned id, bool data, unsigned tid) const {
+    const unsigned slot = group ? id : 4;
+    return {slot, data ? tid : 16, _keys[slot].generation};
+  }
+  bool current(Stamp s) const { return s.generation == _keys[s.slot].generation; }
+  uint64_t last(Stamp s) const { return _keys[s.slot].pn[s.queue]; }
+  bool accept(Stamp s, uint64_t pn) {
+    if (!current(s) || pn <= last(s)) return false;
+    _keys[s.slot].pn[s.queue] = pn;
+    return true;
+  }
+private:
+  struct Slot {
+    uint64_t generation = 0;
+    std::array<uint64_t,17> pn{};
+  } _keys[5]{};
+};
 
 class Key {
 public:
