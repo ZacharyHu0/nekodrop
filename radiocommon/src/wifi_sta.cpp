@@ -1138,7 +1138,7 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
       _state = State::Handshake;
       _replay_valid = false;
       if (enterprise()) {
-        if (!_eap.begin(_cfg.eap_config)) return fail("Windows could not start this 802.1X profile");
+        if (!_eap.begin(_cfg.eap_config, suite192())) return fail("Windows could not start this 802.1X profile");
         _eap_starts = 1;
         send_eapol({2, 1, 0, 0}, false);
       }
@@ -1932,7 +1932,7 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
     if (_state != State::Handshake || encrypted || !sta_eap::valid_request(body, len)) return;
     _eap_starts = 0;
     std::vector<uint8_t> reply;
-    switch (_eap.process(body, len, reply, _pmk)) {
+    switch (_eap.process(body, len, reply, _pmk, sizeof(_pmk))) {
     case sta_eap::Peer::Action::Reply:
       send_eapol(reply, false);
       return;

@@ -65,15 +65,18 @@ unsigned profile_method(const std::string &config) {
   return config_blob(config, kFlags, type, blob) ? type.eapType.type : 0;
 }
 
-bool Peer::begin(const std::string &config) {
+bool Peer::begin(const std::string &config, bool suite192) {
   close();
   EAP_METHOD_TYPE type{};
   Blob blob;
-  if (!config_blob(config, kFlags, type, blob) || EapHostPeerInitialize()) return false;
+  const DWORD flags = kFlags | (suite192 ? EAP_FLAG_ONLY_EAP_TLS | EAP_FLAG_DISABLE_SESSION_RESUMPTION : 0);
+  if (!config_blob(config, flags, type, blob) || (suite192 && type.eapType.type != 13) ||
+      EapHostPeerInitialize()) return false;
+  _suite192 = suite192;
   _initialized = true;
   PeerError error;
   EapAttributes attributes{};
-  _active = !EapHostPeerBeginSession(kFlags, type, &attributes, nullptr, blob.size, blob.bytes,
+  _active = !EapHostPeerBeginSession(flags, type, &attributes, nullptr, blob.size, blob.bytes,
                                     0, nullptr, 1398, nullptr, nullptr, nullptr, &_session, &error.ptr);
   return _active;
 }
@@ -84,17 +87,28 @@ void Peer::close() {
     EapHostPeerEndSession(_session, &error.ptr);
   }
   if (_initialized) EapHostPeerUninitialize();
-  _active = _initialized = false;
+  _active = _initialized = _suite192 = false;
+  _policy = {};
   _session = 0;
 }
 
-// EAP_ATTRIBUTE_TYPE / eatVendorSpecific: the peer's Microsoft send key
-// contains the first 32 octets of the MSK. The receive key is not a PMK.
-bool client_key(const uint8_t *attr, size_t len, uint8_t pmk[32]) {
-  constexpr uint8_t prefix[] = {0, 0, 1, 55, 16, 52, 0, 0, 32};
-  if (!attr || len != 56 || std::memcmp(attr, prefix, sizeof(prefix))) return false;
-  std::memcpy(pmk, attr + sizeof(prefix), 32);
+// EAPHost client MPPE Send holds MSK[0..32], Receive holds MSK[32..64].
+// AKM 12 needs both attributes, even when Windows supplies them out of order.
+bool session_key(const uint8_t *send, size_t send_len, const uint8_t *receive, size_t receive_len,
+                 uint8_t *pmk, size_t bytes) {
+  const auto match = [](const uint8_t *p, size_t n, uint8_t type) {
+    const uint8_t header[] = {0, 0, 1, 55, type, 52, 0, 0, 32};
+    return p && n == 56 && !std::memcmp(p, header, sizeof(header));
+  };
+  if (!pmk || (bytes != 32 && bytes != 48) || !match(send, send_len, 16) ||
+      (bytes == 48 && !match(receive, receive_len, 17))) return false;
+  std::memcpy(pmk, send + 9, 32);
+  if (bytes == 48) std::memcpy(pmk + 32, receive + 9, 16);
   return true;
+}
+
+bool client_key(const uint8_t *attr, size_t len, uint8_t pmk[32]) {
+  return session_key(attr, len, nullptr, 0, pmk, 32);
 }
 
 bool valid_request(const uint8_t *p, size_t len) {
@@ -104,9 +118,11 @@ bool valid_request(const uint8_t *p, size_t len) {
   return p[4] == 1 ? n >= 5 : (p[4] == 3 || p[4] == 4) && n == 4;
 }
 
-Peer::Action Peer::process(const uint8_t *p, size_t len, std::vector<uint8_t> &reply, uint8_t pmk[32]) {
+Peer::Action Peer::process(const uint8_t *p, size_t len, std::vector<uint8_t> &reply, uint8_t *pmk, size_t capacity) {
   reply.clear();
   if (!_active || !valid_request(p, len)) return Action::Ignore;
+  const size_t bytes = _suite192 ? 48 : 32;
+  if (capacity < bytes || (_suite192 && !_policy.observe(p, len))) return Action::Failed;
   EapHostPeerResponseAction action{};
   PeerError error;
   if (EapHostPeerProcessReceivedPacket(_session, (p[2] << 8) | p[3], p + 4, &action, &error.ptr))
@@ -134,11 +150,18 @@ Peer::Action Peer::process(const uint8_t *p, size_t len, std::vector<uint8_t> &r
     if (result.pEapError && result.pEapError != result_error.ptr) EapHostPeerFreeEapError(result.pEapError);
     if (status || !result.fIsSuccess || !result.pAttribArray || !result.pAttribArray->pAttribs)
       return Action::Failed;
+    if (_suite192 && !_policy.ready()) return Action::Failed;
+    const BYTE *send = nullptr, *receive = nullptr;
     for (DWORD i = 0; i < result.pAttribArray->dwNumberOfAttributes; ++i) {
       const auto &a = result.pAttribArray->pAttribs[i];
-      if (a.eaType == eatVendorSpecific && client_key(a.pValue, a.dwLength, pmk)) return Action::Accepted;
+      if (a.eaType != eatVendorSpecific || !a.pValue || a.dwLength != 56 ||
+          std::memcmp(a.pValue, "\x00\x00\x01\x37", 4)) continue;
+      if (a.pValue[4] != 16 && a.pValue[4] != 17) continue;
+      auto &slot = a.pValue[4] == 16 ? send : receive;
+      if (slot) return Action::Failed;
+      slot = a.pValue;
     }
-    return Action::Failed;
+    return session_key(send, 56, receive, 56, pmk, bytes) ? Action::Accepted : Action::Failed;
   }
   default:
     // No interactive certificate exceptions or credentials in the radio service.

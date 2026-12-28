@@ -324,7 +324,7 @@ std::string bss_security(const uint8_t *ies, size_t len, uint16_t capability) {
           if (r[o + 3] == 2 || r[o + 3] == 6) psk = true;
           else if (r[o + 3] == 8) sae = true;
           else if (r[o + 3] == 18) owe = true;
-          else if (r[o + 3] == 1 || r[o + 3] == 5) dot1x = true;
+          else if (r[o + 3] == 1 || r[o + 3] == 5 || r[o + 3] == 12) dot1x = true;
         }
       }
     }

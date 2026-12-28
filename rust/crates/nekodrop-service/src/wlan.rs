@@ -272,12 +272,15 @@ fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
     let method = element(config, "EapMethod")?;
     let method_type = value(method, "Type")?;
     if value(element(xml, "SSID")?, "name")? != ssid
-        || !matches!((auth, value(xml, "authentication")?.as_str()), (6, "WPA2") | (11, "WPA3ENT"))
+        || !matches!((auth, value(xml, "authentication")?.trim()),
+            (6, "WPA2") | (11, "WPA3ENT") | (8, "WPA3ENT192" | "WPA3"))
+        || (auth == 8 && (method_type.trim() != "13" || value(xml, "encryption")?.trim() != "GCMP256"))
         || value(xml, "useOneX")? != "true"
         || value(one_x, "authMode")? != "machine"
-        || !matches!(method_type.as_str(), "13" | "21" | "25")
-        || !matches!(value(method, "AuthorId").as_deref(), None | Some("0" | "311"))
-        || value(method, "VendorId").is_some_and(|v| v != "0")
+        || !matches!(method_type.trim(), "13" | "21" | "25")
+        || !matches!(value(method, "AuthorId").as_deref().map(str::trim), None | Some("0" | "311"))
+        || value(method, "VendorId").is_some_and(|v| v.trim() != "0")
+        || value(method, "VendorType").is_some_and(|v| v.trim() != "0")
         || config.len() > 65536
         || config.contains("<!")
         || element(config, "EapHostConfig").is_none()
@@ -295,7 +298,7 @@ fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
         .or_else(|| value(validation, "TrustedRootCAHash"))?;
     if names.trim().is_empty() || root.trim().is_empty()
         || ["PerformServerValidation", "AcceptServerName"]
-            .iter().any(|k| value(config, k).is_some_and(|v| v != "true"))
+            .iter().any(|k| value(config, k).is_some_and(|v| v.trim() != "true"))
     {
         return None;
     }
@@ -308,7 +311,7 @@ pub fn unjoinable(n: &WlanNetwork) -> Option<&'static str> {
         return None;
     }
     Some(match n.security.as_str() {
-        "WPA2-Enterprise" | "WPA3-Enterprise" | "auth 3" | "auth 11" => "enterprise",
+        "WPA2-Enterprise" | "WPA3-Enterprise" | "WPA3-Enterprise-192" | "auth 3" | "auth 11" => "enterprise",
         "WPA2-Personal" => "no-ccmp",
         "open" | "auth 2" | "auth 4" => "wep-or-wpa",
         "WPA3" => "WPA3",
@@ -393,12 +396,18 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
     } else if let Some(config) = n.eap_machine.as_deref() {
         use std::fmt::Write;
         if n.open || n.passphrase.is_some() || n.psk_hex.is_some()
-            || !matches!(n.security.as_str(), "WPA2-Enterprise" | "WPA3-Enterprise")
+            || !matches!(n.security.as_str(), "WPA2-Enterprise" | "WPA3-Enterprise" | "WPA3-Enterprise-192")
             || config.is_empty() || config.len() > 65536
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        if n.security == "WPA3-Enterprise" {
+        if n.security == "WPA3-Enterprise-192" {
+            let method = element(config, "EapMethod").and_then(|m| value(m, "Type"));
+            if !n.windows_gcmp256 || method.as_deref().map(str::trim) != Some("13") {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            text.push_str("require_suite192=1\r\n");
+        } else if n.security == "WPA3-Enterprise" {
             text.push_str("require_eap_sha256=1\r\n");
         }
         text.push_str("eap_machine_hex=");
@@ -725,6 +734,21 @@ fn wlan_machine_eap_requires_matching_windows_policy() {
     assert!(machine_eap(xml, "Other", 6).is_none());
     assert!(machine_eap(xml, "Office", 11).is_none());
     assert!(machine_eap(xml, "Office", 8).is_none());
+    let strong = xml.replace(">WPA2</authentication>", ">WPA3ENT192</authentication><encryption>GCMP256</encryption>");
+    let mut network = WlanNetwork {
+        security: "WPA3-Enterprise-192".into(),
+        eap_machine: Some(machine_eap(&strong, "Office", 8).unwrap()),
+        windows_gcmp256: true,
+        ..Default::default()
+    };
+    let sta = sta_text(&network, "tap", false, false, "").unwrap();
+    assert!(sta.contains("require_suite192=1") && sta.contains("windows_gcmp256=1"));
+    assert!(!sta.contains("require_eap_sha256"));
+    network.windows_gcmp256 = false;
+    assert!(sta_text(&network, "tap", false, false, "").is_err());
+    for (from, to) in [("GCMP256", "AES"), (">13<", ">25<"), (">13<", ">21<"), ("WPA3ENT192", "WPA3ENT")] {
+        assert!(machine_eap(&strong.replace(from, to), "Office", 8).is_none());
+    }
     for (from, to) in [("machine", "user"), ("13", "26"), ("aa bb", ""),
         ("radius.example", ""), ("<Config>", "<Config><Password>test</Password>")] {
         assert!(machine_eap(&xml.replace(from, to), "Office", 6).is_none());
@@ -777,7 +801,8 @@ pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetw
                     1 => "open".into(),
                     7 => "WPA2-Personal".into(),
                     6 => "WPA2-Enterprise".into(),
-                    8 | 11 => "WPA3-Enterprise".into(),
+                    8 => "WPA3-Enterprise-192".into(),
+                    11 => "WPA3-Enterprise".into(),
                     9 => "WPA3".into(),
                     10 => "OWE".into(),
                     _ => format!("auth {auth}"),
@@ -794,7 +819,7 @@ pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetw
                     n.security = "WEP".into();
                 }
             }
-            if read_key && matches!(auth, 6 | 11) && matches!(cipher, 4 | 8 | 9) {
+            if read_key && matches!((auth, cipher), (6 | 11, 4 | 8 | 9) | (8, 9)) {
                 n.eap_machine = get_profile(i, &name(&b[8..520]), false)
                     .ok()
                     .and_then(|xml| machine_eap(&xml, &n.ssid, auth));

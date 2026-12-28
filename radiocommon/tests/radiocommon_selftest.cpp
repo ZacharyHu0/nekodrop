@@ -24,8 +24,20 @@ struct StationNegotiationTest final : StaDevice {
   StaParams params{};
   bool allow_gcmp = true, allow_tkip = false;
   unsigned installed = 0;
+  bool allow_gmac = false;
+  std::vector<uint8_t> pair192, group192, integrity192;
+  bool sta_bip_gmac256() const override { return allow_gmac; }
+  bool sta_set_igtk256(unsigned id, const uint8_t *key, uint64_t rsc) override {
+    if (!allow_gmac || id != 4 || rsc != 0x060504030201ULL) return false;
+    integrity192.assign(key, key + 32);
+    return true;
+  }
   bool sta_tkip() const override { return allow_tkip; }
-  bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *, sta_rsn::Pairwise suite) override {
+  bool sta_set_rsn_key(bool group, unsigned id, const uint8_t *key, sta_rsn::Pairwise suite) override {
+    if (allow_gmac && suite == sta_rsn::Pairwise::Gcmp256 && id == (group ? 1u : 0u)) {
+      (group ? group192 : pair192).assign(key, key + 32);
+      return true;
+    }
     if (!allow_tkip || suite != sta_rsn::Pairwise::Tkip || id != (group ? 1u : 0u)) return false;
     ++installed;
     return true;
@@ -50,6 +62,96 @@ struct StationNegotiationTest final : StaDevice {
   bool sta_remove_rx_ba(unsigned) override { return false; }
   void sta_leave() override {}
   const StaParams &sta_params() const override { return params; }
+
+  void check_suite192() {
+    using Bytes = std::vector<uint8_t>;
+    WifiStation s(*this, [](const std::string &) {});
+    s._cfg.bssid[0] = 2;
+    s._cfg.bssid[5] = 1;
+    s._addr[0] = s._addr[5] = 2;
+    s._cfg.eap_config = "offline-fixture";
+    s._cfg.require_suite192 = s._cfg.windows_gcmp256 = true;
+    s._beacon_seen = true;
+    const Bytes ie = {48,26,1,0,0,15,172,9,1,0,0,15,172,9,1,0,0,15,172,12,192,0,0,0,0,15,172,12};
+    const auto select = [&](const Bytes &ad) {
+      Bytes ap(36);
+      ap[34] = 16;
+      ap.insert(ap.end(), ad.begin(), ad.end());
+      s.parse(ap.data(), ap.size());
+      return s.choose_akm().empty();
+    };
+    assert(!select(ie)); // no backend support
+    allow_gmac = true;
+    for (size_t i : {7,13,19,20,27}) {
+      auto weak = ie;
+      weak[i] = i == 20 ? 128 : i == 19 ? 5 : i == 27 ? 6 : 4;
+      assert(!select(weak));
+    }
+    auto truncated = ie;
+    truncated.pop_back();
+    assert(!select(truncated));
+    assert(select(ie) && s.suite192() && s._pmf && s.key_version() == 0 && s._rsn_ie == ie);
+    // Independent HMAC-SHA384 + AES-256-KW fixture. No real profile or session keys.
+    const Bytes ptk = {
+        0x64,0x2f,0x87,0xd7,0x85,0xbc,0xb3,0x3c,0xdf,0xd4,0x21,0x26,0x91,0xd3,0xfc,0x47,
+        0x62,0x18,0x13,0x16,0xeb,0x67,0xef,0x33,0xdf,0xaa,0x84,0x40,0xa5,0xe3,0x0f,0x96,
+        0x04,0xc5,0xa4,0xc1,0x85,0x0b,0x93,0x8f,0x83,0xf8,0x27,0x89,0xf2,0x5c,0xb2,0x6f,
+        0xa7,0x0a,0x14,0xc1,0x3f,0x52,0xcb,0x92,0x70,0x16,0x2f,0x3d,0xd7,0x76,0x1f,0xea,
+        0x4b,0xdd,0x0f,0xba,0x1d,0xa7,0x80,0xd0,0x8d,0xdd,0x26,0x8a,0x47,0xbb,0xa2,0xae,
+        0x5d,0x85,0x44,0x63,0x9c,0xeb,0x2b,0x42,
+    };
+    const Bytes m3 = {
+        0x02,0x03,0x00,0xe7,0x02,0x13,0xc8,0x00,0x20,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x02,0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,
+        0x0f,0x10,0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x18,0x19,0x1a,0x1b,0x1c,0x1d,0x1e,
+        0x1f,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x00,0x13,0x24,0xe9,0xd5,0x43,0x23,0x29,0x5f,0x2e,0x62,0x47,0x31,0xc2,0x20,0xd6,
+        0x6e,0x7b,0x71,0x3b,0x80,0x5d,0x25,0x5b,0x44,0x00,0x80,0xfa,0x0e,0xfd,0x6c,0xab,
+        0x60,0x29,0xeb,0x4f,0x4f,0x62,0x9c,0x89,0xcd,0x9b,0x73,0xfd,0x47,0xdc,0xfa,0x42,
+        0x1e,0xc9,0xb0,0xd7,0x18,0x29,0x29,0x62,0xcd,0x0b,0x57,0x50,0x16,0xac,0x16,0x54,
+        0xbf,0x12,0xf3,0xcb,0x92,0xae,0x4b,0x0f,0x6c,0x0c,0x10,0xc3,0xe3,0x9b,0xf3,0x34,
+        0x60,0x66,0x23,0x42,0x91,0xe6,0xf7,0x7c,0x77,0x6b,0xd6,0x2c,0x6d,0x4a,0x13,0xa8,
+        0xd2,0x5d,0xd0,0xc1,0xd2,0xaf,0x92,0x54,0x1c,0xa1,0xbc,0x30,0x59,0x2f,0xf4,0x90,
+        0xff,0x6e,0x39,0x73,0x3c,0x79,0x26,0x8d,0x72,0x9b,0x55,0x6a,0xd3,0xc3,0xc6,0x12,
+        0x58,0xfc,0xd2,0xee,0x44,0x56,0xdd,0xe3,0xe2,0x6a,0x5e,0x0a,0x72,0x9d,0x5e,0xd4,
+        0x15,0x97,0x82,0x37,0x9f,0x06,0xd2,0xb8,0xaa,0x38,0x42,
+    };
+    s._state = WifiStation::State::Handshake;
+    s._eap_ready = true;
+    s._now = 1;
+    for (unsigned i = 0; i < 48; ++i) s._pmk[i] = uint8_t(i);
+    Bytes m1(m3.begin(), m3.begin() + 107);
+    m1[3] = 103;
+    m1[5] = 0;
+    m1[6] = 0x88;
+    m1[16] = 1;
+    std::memset(&m1[81], 0, 26);
+    s.handle_eapol(m1.data(), m1.size(), false);
+    assert(s._ptk_ready && sent.size() == 32 + 107 + ie.size());
+    assert(sent[32+106] == ie.size() && Bytes(sent.begin()+32+107, sent.end()) == ie);
+    assert(s.mic_ok(&sent[32], sent.size() - 32));
+    // Substitute the fixture SNonce after checking the real random-nonce reply.
+    for (unsigned i = 0; i < 32; ++i) s._snonce[i] = uint8_t(i + 32);
+    assert(s.derive_ptk(s._anonce, s._ptk));
+    assert(ptk.size() == 88 && !std::memcmp(ptk.data(), s._ptk, 88));
+    assert(s.mic_ok(m3.data(), m3.size()));
+    auto invalid = m3;
+    invalid[104] ^= 1; // last byte of the 24-byte MIC
+    assert(!s.mic_ok(invalid.data(), invalid.size()));
+    assert(!s.mic_ok(m3.data(), 99));
+    s.handle_eapol(m3.data(), m3.size(), false);
+    assert(sent.size() == 32 + 107 && sent[37] == 3 && sent[38] == 8 && sent[35] == 103);
+    assert(s.mic_ok(&sent[32], 107) && pair192.empty());
+    s.tick(22000);
+    assert(s._state == WifiStation::State::Running && s._keys_installed);
+    assert(pair192 == Bytes(ptk.begin() + 56, ptk.end()));
+    assert(group192.size() == 32 && integrity192.size() == 32);
+    for (unsigned i = 0; i < 32; ++i)
+      assert(group192[i] == 64 + i && integrity192[i] == 96 + i);
+    allow_gmac = false;
+    std::puts("PASS: WPA3-Enterprise 192-bit RSN, EAPOL SHA384, AES256 wrap and BIP-GMAC-256");
+  }
 
   void check_wpa() {
     using Profile = sta_wpa::Profile;
@@ -329,6 +431,7 @@ struct StationNegotiationTest final : StaDevice {
   }
 
   void run() {
+    check_suite192();
     check_wapi();
     check_static_wep();
     check_wpa();
@@ -467,10 +570,38 @@ void test_enterprise_peer() {
   assert(!sta_eap::client_key(attr, sizeof(attr) - 1, pmk));
   attr[4] = 17;
   assert(!sta_eap::client_key(attr, sizeof(attr), pmk));
+  uint8_t rx[56] = {0,0,1,55,17,52,0,0,32}, full[48]{};
+  rx[9] = 3;
+  rx[24] = 4;
+  attr[4] = 16;
+  assert(!sta_eap::session_key(attr, 56, nullptr, 0, full, 48));
+  assert(!sta_eap::session_key(attr, 56, attr, 56, full, 48));
+  assert(sta_eap::session_key(attr, 56, rx, 56, full, 48));
+  assert(full[0] == 1 && full[31] == 2 && full[32] == 3 && full[47] == 4);
+  // TLS 1.3 ServerHello split both at the record header and inside key_share.
+  using Bytes = std::vector<uint8_t>;
+  Bytes flight = {22,3,3,0,155, 2,0,0,151, 3,3};
+  flight.resize(9 + 34);
+  flight.insert(flight.end(), {0,0x13,2,0,0,111, 0,43,0,2,3,4, 0,51,0,101,0,25,0,97,4});
+  flight.resize(160, 1);
+  auto fragment = [](const Bytes &f, unsigned start, unsigned end, uint8_t id) {
+    Bytes b = {2,0,0,uint8_t(6+end-start),1,id,0,uint8_t(6+end-start),13,uint8_t(end < f.size() ? 64 : 0)};
+    b.insert(b.end(), f.begin()+start, f.begin()+end);
+    return b;
+  };
+  for (unsigned pos : {0,45,60}) {
+    auto f = flight;
+    if (pos) f[pos] ^= 1; // different cipher or curve
+    sta_eap::SuitePolicy policy;
+    const auto a = fragment(f,0,4,1), b = fragment(f,4,77,2), c = fragment(f,77,160,3);
+    assert(policy.observe(a.data(), a.size()) && policy.observe(b.data(), b.size()));
+    assert(policy.observe(b.data(), b.size()) && !policy.ready());
+    assert(policy.observe(c.data(), c.size()) == !pos && policy.ready() == !pos);
+  }
   sta_eap::Peer peer;
   assert(!peer.begin("<!DOCTYPE blocked>"));
   std::vector<uint8_t> reply;
-  assert(peer.process(success, sizeof(success), reply, pmk) == sta_eap::Peer::Action::Ignore);
+  assert(peer.process(success, sizeof(success), reply, pmk, sizeof(pmk)) == sta_eap::Peer::Action::Ignore);
 }
 
 void test_station_ciphers() {
