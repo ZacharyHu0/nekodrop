@@ -6,6 +6,22 @@
 
 ---
 
+## v3.8.4 (Preview / 预览版)
+
+### 中文
+
+- 使用 NVDA 浏览 Wi-Fi 列表时，连接按钮会先读出完整网络名，再读出保存状态、加密方式和操作。密码框、自动连接、忘记网络和断开连接也会指明对应的网络。
+- MT7921 / MT7922 接收乱序数据时，不再为同一批已等待的数据反复计时。MT7922 可补交迟到的缺失帧并过滤重复帧（#839）。
+- MCP 诊断报告保留无线收发、设备发现和恢复时间线，增加接收聚合、重排、超时和丢包计数（#836、#839）。
+
+### English
+
+- Wi-Fi controls now identify the network by its full name in screen readers. Nearby Connect buttons also announce saved status and security. Password, automatic connection, Forget and Disconnect controls identify their network too.
+- On MT7921 and MT7922, gaps in one receive burst no longer restart the wait for buffered frames. MT7922 now accepts skipped frames that arrive late once, without delivering duplicates (#839).
+- MCP reports retain radio traffic, discovery and recovery events and add receive aggregation, reordering, timeout and drop counters (#836, #839).
+
+---
+
 ## v3.8.3 (Preview / 预览版)
 
 ### 中文
