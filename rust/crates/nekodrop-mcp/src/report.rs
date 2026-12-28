@@ -52,6 +52,8 @@ pub fn analysis(s: &Value) -> Value {
         .iter()
         .find(|e| {
             e["source"] == trace[1]
+                // Discovery can probe a different peer while a transfer is running.
+                && !e["signal"].as_str().is_some_and(|tag| tag.starts_with("discover_"))
                 && e.get("near_trace_ms")
                     .unwrap_or(&e["unix_ms"])
                     .as_u64()
@@ -800,6 +802,16 @@ mod tests {
         }
         assert!(!t.contains("secret"));
     }
+    #[test]
+    fn nearby_discovery_is_not_file_access_or_transfer_timeout() {
+        let mut s = json!({"unix_ms":3000,"trace":[[2000,"airdrop","failed",0,10]],
+            "recent_diagnostics":[{"unix_ms":1980,"source":"airdrop","signal":"discover_local_block","category":"permission"},
+                {"unix_ms":1900,"source":"airdrop","signal":"discover_timeout","category":"timeout"}]});
+        assert_eq!(analysis(&s)["observed"], "发送失败");
+        s["recent_diagnostics"][0]["signal"] = json!("AccessDenied");
+        assert_eq!(analysis(&s)["assessment"], "文件访问可能被拒绝");
+    }
+
     #[test]
     fn correlate_by_protocol_and_time() {
         let mut s = json!({"unix_ms":800000,"trace":[[799000,"airdrop","failed",0,5]],

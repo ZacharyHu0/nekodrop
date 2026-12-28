@@ -47,8 +47,7 @@ fn classify(s: &str) -> Option<&'static str> {
             | "rx_ba_restore_failed"
             | "fw_nvm_or_boot_failed",
         ) => return Some("radio"),
-        Some("discover_local_block") => return Some("permission"),
-        Some("mdns_host_unreachable" | "discover_refused" | "discover_unanswered") => return Some("connection"),
+        Some("mdns_host_unreachable" | "discover_local_block" | "discover_refused" | "discover_unanswered") => return Some("connection"),
         Some("ble_beacon_timeout" | "sta_dhcp_timeout" | "pipe_timeout" | "discover_timeout") => return Some("timeout"),
         _ => {}
     }
@@ -599,7 +598,8 @@ fn subsystem_signals() {
     }
     let denied = "a receiver at private does not answer yet: (os error 10013); this PC refused the connection itself";
     assert_eq!(signal(denied), Some("discover_local_block"));
-    assert_eq!(category(denied), Some("permission"));
+    assert_eq!(category(denied), Some("connection"));
+    assert_eq!(category("source file: access denied"), Some("permission"));
     assert_eq!(signal("timeout secret"), None);
     assert_eq!(category("mtkradio: tx: 2805 acked, 11 failed"), None);
     assert_eq!(
