@@ -1042,7 +1042,9 @@ int main(int argc, char **argv) {
   std::vector<uint8_t> rx_batch;
   rx_batch.reserve(128 * 1024);
   mtk::RxBaReorder ba_reorder;
-  ba_reorder.set_deliver_late(mtk::chip_uses_late_rx_delivery(dev.chip_id()));
+  const bool bounded_rx = mtk::chip_uses_late_rx_delivery(dev.chip_id());
+  ba_reorder.set_deliver_late(bounded_rx);
+  ba_reorder.set_frame_deadlines(bounded_rx);
   std::vector<std::array<uint8_t, 33>> addba_responses;
   uint64_t last_active_us = 0;
   constexpr uint64_t kSpinWindowUs = 5000; /* 5 ms active spin before Sleep(1) */

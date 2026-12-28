@@ -12,6 +12,8 @@ const TRANSITIONS: &[&str] = &[
     "rx_reset",
     "rx_recovered",
     "rx_recovery_failed",
+    "rx_ba_enabled",
+    "rx_ba_disabled",
     "awdl_add_peer",
     "awdl_remove_peer",
     "peer",
@@ -46,6 +48,16 @@ const FIELDS: &[&str] = &[
     "rx_awdl",
     "rx_to_us",
     "rx_self",
+    "ba_duplicates",
+    "ba_timeouts",
+    "ba_reordered",
+    "ba_resyncs",
+    "ba_late",
+    "reasm_ring_drops",
+    "reasm_split_overwrites",
+    "tid",
+    "window",
+    "amsdu",
     "psf",
     "mif",
     "last_dbm",
@@ -169,6 +181,7 @@ fn parse(at: u64, line: &str) -> Option<Point> {
         "wifi: ",
         "rx-stall stage-",
         "ready on channel ",
+        "HW RX BA ",
     ]
     .iter()
     .any(|tag| line.contains(*tag))
@@ -212,6 +225,18 @@ fn parse(at: u64, line: &str) -> Option<Point> {
         p.put("channel", Some(channel(s, "ready on channel ")?));
         return Some(p);
     }
+    if let Some(ba) = s.strip_prefix("hw rx ba ") {
+        let kind = match ba.split_once(' ')?.0 {
+            "enabled" => "rx_ba_enabled",
+            "disabled" => "rx_ba_disabled",
+            _ => return None,
+        };
+        let mut p = Point::new(at, kind);
+        p.put("tid", after(ba, " tid=").filter(|n| *n < 8));
+        p.put("window", after(ba, " win=").filter(|n| *n <= 64));
+        p.put("amsdu", after(ba, " amsdu=").filter(|n| *n <= 1));
+        return Some(p);
+    }
     if let Some(rx) = s.strip_prefix("rx: ") {
         let mut p = Point::new(at, "rx");
         p.put("rx_total", Some(number(rx.split_once(" frames")?.0)?));
@@ -221,6 +246,20 @@ fn parse(at: u64, line: &str) -> Option<Point> {
             "rx_self",
             before(rx, " our own echoes").or_else(|| before(rx, " self,")),
         );
+        if let Some((_, stats)) = rx.split_once(" our own echoes, ba=") {
+            let mut words = stats.split([' ', ';']);
+            let mut values = words.next()?.split('/');
+            for key in ["ba_duplicates", "ba_timeouts", "ba_reordered", "ba_resyncs"] {
+                p.put(key, values.next().and_then(number));
+            }
+            for word in words {
+                if let Some(pair) = word.strip_prefix("reasm=").and_then(|s| s.split_once('/')) {
+                    p.put("reasm_ring_drops", number(pair.0));
+                    p.put("reasm_split_overwrites", number(pair.1));
+                }
+            }
+            p.put("ba_late", after(stats, " late="));
+        }
         p.put("psf", before(rx, " psf"));
         p.put("mif", before(rx, " mif;"));
         if let Some((_, rssi)) = rx.split_once("; last ") {
@@ -510,6 +549,39 @@ pub(crate) fn report_rows(data: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connac2_rx_aggregation_has_counters_but_no_peer() {
+        let mut r = Evidence::default();
+        r.service(10, "radio: 10:00:00.000 mtkradio: HW RX BA enabled wcid=1 peer=private tid=0 ssn=123 win=64 amsdu=1");
+        r.service(20, "radio: rx: 388 frames, 90 awdl, 28 addressed to us, 3 our own echoes, ba=1/2/3/4 reasm=5/6 rxv0=0x12345678 late=7; tx: 40 acked, 1 failed");
+        r.service(
+            30,
+            "radio: HW RX BA disabled wcid=1 peer=private tid=0 ssn=0 win=0 amsdu=0",
+        );
+        let snap = r.snapshot(50);
+        let rows = report_rows(&snap);
+        assert_eq!(rows[0]["kind"], "rx_ba_enabled");
+        assert_eq!(rows[0]["window"], 64);
+        assert_eq!(rows[0]["amsdu"], 1);
+        for (i, key) in [
+            "ba_duplicates",
+            "ba_timeouts",
+            "ba_reordered",
+            "ba_resyncs",
+            "reasm_ring_drops",
+            "reasm_split_overwrites",
+            "ba_late",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(rows[1][*key], i + 1);
+        }
+        assert_eq!(rows[2]["kind"], "rx_ba_disabled");
+        assert!(!snap.to_string().contains("private"));
+        assert!(!snap.to_string().contains("12345678"));
+    }
 
     #[test]
     fn mt7922_stages_survive_a_counter_flood() {
