@@ -68,6 +68,7 @@ add_dependencies(station_security station_security_build)
 add_library(radiocommon_sta STATIC
   src/wifi_sta.cpp
   src/sta_eap.cpp
+  src/sta_wep.cpp
   src/tap.cpp
   src/crypto.cpp
   src/wpa3.cpp

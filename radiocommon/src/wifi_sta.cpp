@@ -155,6 +155,20 @@ bool StaConfig::load(const std::string &path, std::string &error) {
     else if (k == "passphrase") passphrase = v;
     else if (k == "psk") psk_hex = v;
     else if (k == "open") open = v == "1" || v == "true";
+    else if (k == "wep_static") {
+      // Auth (O/S), zero-based key index, key in hex. Never infer WEP from password length.
+      if (wep || (v.size() != 14 && v.size() != 30) || (v[0] != 'S' && v[0] != 'O') ||
+          v[1] != ':' || v[2] < '0' || v[2] > '3' || v[3] != ':' ||
+          v.find_first_not_of("0123456789abcdefABCDEF", 4) != std::string::npos) {
+        error = "invalid static WEP profile";
+        return false;
+      }
+      auto &profile = wep.emplace();
+      profile.shared = v[0] == 'S';
+      profile.index = v[2] - '0';
+      profile.length = static_cast<unsigned>((v.size() - 4) / 2);
+      if (!parse_hex(v.substr(4), profile.key.data(), profile.length)) return false;
+    }
     else if (k == "eap_machine_hex") {
       if (v.empty() || v.size() > 131072 || (v.size() & 1) ||
           v.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
@@ -185,12 +199,15 @@ bool StaConfig::load(const std::string &path, std::string &error) {
   else if (!have_bssid) error = "bssid missing";
   else if (!awdl::fixed_schedule_channel(channel) && !(channel >= 52 && channel <= 144) && channel != 165)
     error = "unsupported channel " + std::to_string(channel);
+  else if (wep && (!wep->valid() || open || require_sae || require_owe || require_eap_sha256 ||
+                   windows_gcmp256 || !passphrase.empty() || !psk_hex.empty() || !eap_config.empty()))
+    error = "incompatible static WEP configuration";
   else if (require_eap_sha256 && eap_config.empty()) error = "missing enterprise configuration";
   else if (!eap_config.empty() && (open || require_sae || require_owe || !passphrase.empty() || !psk_hex.empty()))
     error = "invalid enterprise authentication combination";
   else if (require_sae && (open || passphrase.empty() || !psk_hex.empty())) error = "SAE needs the password";
   else if (require_owe && !open) error = "OWE does not use a password";
-  else if (!open && eap_config.empty() && psk_hex.empty() && (passphrase.size() < 8 || passphrase.size() > 63))
+  else if (!open && !wep && eap_config.empty() && psk_hex.empty() && (passphrase.size() < 8 || passphrase.size() > 63))
     error = "need a passphrase of 8-63 characters, a 64-digit psk, or open=1";
   if (!error.empty()) return false;
   return true;
@@ -213,7 +230,18 @@ const char *WifiStation::state_name() const {
 
 bool WifiStation::start(const StaConfig &cfg, std::string &error) {
   _cfg = cfg;
-  if (!_cfg.open && _cfg.eap_config.empty()) {
+  if (_cfg.wep) {
+    if (!_wep.begin(*_cfg.wep)) {
+      error = "Windows does not permit the selected static WEP profile";
+      return false;
+    }
+    _cfg.he = false;
+    _cfg.max_width = 20;
+    _cfg.block_ack = false;
+  } else {
+    _wep.clear();
+  }
+  if (!_cfg.open && !_cfg.wep && _cfg.eap_config.empty()) {
     if (!_cfg.psk_hex.empty()) {
       if (!parse_hex(_cfg.psk_hex, _pmk, 32)) {
         error = "psk is not 64 hex digits";
@@ -265,6 +293,9 @@ bool WifiStation::start(const StaConfig &cfg, std::string &error) {
 }
 
 void WifiStation::stop() {
+  _wep.clear();
+  _cfg.wep.reset();
+  _wep_challenge.clear();
   _eap.close();
   _eap_ready = false;
   std::memset(_pmk, 0, sizeof(_pmk));
@@ -278,6 +309,7 @@ void WifiStation::stop() {
 
 /* Nothing from one join may leak into the next (Codex review #7, round 2 #8). */
 void WifiStation::reset_join_state() {
+  _wep_challenge.clear();
   _eap.close();
   _eap_ready = false;
   _eap_starts = 0;
@@ -319,6 +351,7 @@ std::vector<uint8_t> WifiStation::rsn_ie() const {
 const char *WifiStation::akm_name() const {
   switch (_akm) {
   case Akm::None: return "open";
+  case Akm::Wep: return "static WEP";
   case Akm::Eap: return "802.1X";
   case Akm::EapSha256: return "802.1X-SHA256";
   case Akm::Psk: return _pmf ? "WPA2, protected management frames" : "WPA2";
@@ -336,6 +369,17 @@ std::string WifiStation::choose_akm() {
   const auto has = [&](unsigned akm) { return (_ap_akms >> akm) & 1; };
   using Cipher = sta_rsn::Pairwise;
   _pairwise = _group = Cipher::Ccmp128;
+  if (_cfg.wep) {
+    if (!_beacon_seen || _truncated_ies || !(_ap_capab & 0x10) || _ap_rsn_any || _ap_wpa || _ap_wapi ||
+        !_cfg.wep->valid() || _cfg.open || _cfg.require_sae || _cfg.require_owe || _cfg.require_eap_sha256 ||
+        _cfg.windows_gcmp256 || !_cfg.eap_config.empty() || !_cfg.passphrase.empty() || !_cfg.psk_hex.empty())
+      return "the access point does not match the selected static WEP policy";
+    _akm = Akm::Wep;
+    _sae_h2e = false;
+    _rsn_ie.clear();
+    _join_rsnxe.clear();
+    return "";
+  }
   if (_cfg.windows_gcmp256 && (!_beacon_seen || !_ap_rsn))
     return "waiting for the access point's GCMP or CCMP advertisement";
   if (_beacon_seen && _ap_rsn_any) {
@@ -464,7 +508,7 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
   _beacon_int = le16(f + 32);
   _ap_capab = le16(f + 34);
   _ap_rsn = _ap_ht = _ap_vht = _ap_2ss = _ap_wmm = false;
-  _ap_gcmp256 = _ap_rsn_any = false;
+  _ap_gcmp256 = _ap_rsn_any = _ap_wpa = _ap_wapi = _truncated_ies = false;
   _ap_group_cipher = 0;
   _ap_ht_cap = 0;
   _ap_ampdu = 0;
@@ -481,14 +525,22 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
   _bad_rsnxe = false;
   _ap_width = 20;
   _ap_rates.clear();
-  for (size_t i = 36; i + 2 <= len;) {
+  for (size_t i = 36; i < len;) {
+    if (i + 2 > len) {
+      _truncated_ies = true;
+      break;
+    }
     const uint8_t id = f[i], n = f[i + 1];
     if (i + 2 + n > len) {
+      _truncated_ies = true;
       if (id == 244) _bad_rsnxe = true;
       break;
     }
     const uint8_t *v = f + i + 2;
     i += 2 + n; // A malformed payload invalidates only this IE.
+    if (id == 48) _ap_rsn_any = true;
+    if (id == 68) _ap_wapi = true;
+    if (id == 221 && n >= 4 && !std::memcmp(v, "\x00\x50\xf2\x01", 4)) _ap_wpa = true;
     if (id == 1 || id == 50) _ap_rates.insert(_ap_rates.end(), v, v + n);
     else if (id == 5 && n >= 2) {
       _dtim_count = v[0];
@@ -565,6 +617,11 @@ void WifiBeacon::parse(const uint8_t *f, size_t len) {
 void WifiStation::learn_beacon(const uint8_t *f, size_t len) {
   if (len < 36) return;
   parse(f, len);
+  if (_cfg.wep) {
+    _ap_ht = _ap_vht = _ap_wmm = _ap_2ss = false;
+    _ap_width = 20;
+    _ap_he = {};
+  }
   if (!_beacon_seen) {
     _beacon_seen = true;
     std::string sec = "open";
@@ -609,6 +666,16 @@ void WifiStation::send_probe() {
 }
 
 void WifiStation::send_auth() {
+  if (wep() && _cfg.wep->shared) {
+    const bool response = !_wep_challenge.empty();
+    auto frame = auth_frame(_cfg.bssid, _addr.data(), _mgmt_seq, 1, response ? 3 : 1, 0);
+    if (response) {
+      frame.insert(frame.end(), _wep_challenge.begin(), _wep_challenge.end());
+      if (!_wep.seal(frame, 24)) return fail("static WEP authentication could not be protected");
+    }
+    _dev.sta_transmit(frame.data(), frame.size(), mgmt_rate(), false);
+    return;
+  }
   if (_akm == Akm::Sae) {
     if (_sae_step == SaeStep::Confirmed) sae_send_confirm();
     else sae_send_commit();
@@ -837,7 +904,19 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
   if (sub == 0xb0 && _state == State::Authenticating && f.len >= 30) {
     const uint16_t alg = le16(f.data + 24), seq = le16(f.data + 26), status = le16(f.data + 28);
     if (alg == 3 && _akm == Akm::Sae) return handle_sae(seq, status, f.data + 30, f.len - 30);
-    if (alg == 0 && seq == 2 && _akm != Akm::Sae) {
+    const bool shared = wep() && _cfg.wep->shared;
+    if (shared && alg == 1 && seq == 2) {
+      if (status || f.len != 160 || f.data[30] != 16 || f.data[31] != 128)
+        return fail("invalid static WEP challenge");
+      if (_wep_challenge.empty()) _tries = 0;
+      else if (++_tries > 6) return fail("repeated static WEP challenge");
+      _wep_challenge.assign(f.data + 30, f.data + 160);
+      _last_try = _now;
+      return send_auth();
+    }
+    if ((shared && alg == 1 && seq == 4 && !_wep_challenge.empty()) ||
+        (!shared && alg == 0 && seq == 2 && _akm != Akm::Sae)) {
+      _wep_challenge.clear();
       if (status != 0) return fail("authentication refused, status " + std::to_string(status));
       _state = State::Associating;
       _state_since = _now;
@@ -934,11 +1013,11 @@ void WifiStation::handle_mgmt(const RxFrame &in) {
     if (!_dev.sta_associated(aid, _dtim)) return fail("the firmware refused the association");
     _dev.sta_rate_control();
     if (_pmf && !_dev.sta_set_mfp(true)) return fail("the firmware refused management frame protection");
-    if (plain()) {
+    if (plain() || wep()) {
       _state = State::Running;
       _keys_installed = true;
       _tap.set_connected(true);
-      _log("station: connected (open network)");
+      _log(wep() ? "station: associated (static WEP)" : "station: connected (open network)");
     } else {
       _state = State::Handshake;
       _replay_valid = false;
@@ -1102,6 +1181,17 @@ void WifiStation::handle_data(const RxFrame &f) {
   const uint8_t *body = f.data + h;
   size_t len = f.len - h;
   const bool encrypted = (flags & 0x40) != 0;
+  if (wep()) {
+    if (_state != State::Running || !_keys_installed || !encrypted ||
+        std::memcmp(f.data + 10, _cfg.bssid, 6) != 0) return;
+    std::vector<uint8_t> clear;
+    if (!_wep.open(body, len, clear)) {
+      ++_rx.undecrypted;
+      return;
+    }
+    deliver(da, sa, clear.data(), clear.size(), true);
+    return;
+  }
   if (encrypted) {
     /* Protected: the firmware decrypted it, or it is dropped. */
     if ((f.status & (kStaRxDecDone | kStaRxMicOk)) !=
@@ -1364,6 +1454,10 @@ bool WifiStation::send_data(const uint8_t *da, uint16_t ethertype, const uint8_t
   } else {
     rate.kind = TxRate::Legacy;
     rate.mbps_x2 = 108; /* 54 Mb/s */
+  }
+  if (wep()) {
+    if (!protect || !_wep.seal(f, 24)) return false;
+    protect = false; // already protected on the host
   }
   if (_dev.sta_transmit_batched(f.data(), f.size(), rate, protect, kick) < 0) return false;
   _tx_packets++;
@@ -1675,7 +1769,7 @@ void WifiStation::handle_eapol(const uint8_t *body, size_t len, bool encrypted) 
     default: return;
     }
   }
-  if (plain() || len < 99 || body[1] != 3 || body[4] != 2) return;
+  if (plain() || wep() || len < 99 || body[1] != 3 || body[4] != 2) return;
   /* Only while a handshake can be going on: a late message after a failed
    * join must not refill what fail() cleared (round 2 #8). */
   if (_state != State::Handshake && _state != State::Running) return;
@@ -1941,7 +2035,7 @@ void WifiStation::tick(uint64_t now_us) {
       send_probe();
     }
     if (_beacon_seen || now_us - _state_since > 3000000) {
-      if (!_cfg.open && _beacon_seen && !_ap_rsn && (_ap_capab & 0x10)) {
+      if (!_cfg.wep && !_cfg.open && _beacon_seen && !_ap_rsn && (_ap_capab & 0x10)) {
         /* Say which, for the service and the user (#97): a WPA/WPA2 mixed
          * router keeps TKIP as its group cipher although clients use CCMP. */
         if (_ap_rsn_any && _ap_group_cipher == 2 && _ap_pairwise == sta_rsn::Pairwise::Ccmp128) {
@@ -1952,7 +2046,7 @@ void WifiStation::tick(uint64_t now_us) {
           fail("invalid RSN or unsupported group cipher");
         } else {
           _unsupported = "wep-or-wpa";
-          fail("the network uses WEP or WPA (version 1), which are not supported");
+          fail("this network requires an explicit legacy profile");
         }
         return;
       }

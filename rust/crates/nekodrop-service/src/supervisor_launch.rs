@@ -138,9 +138,10 @@ impl Supervisor {
                             s.config
                                 .unsupported_networks
                                 .retain(|_, v| v.seen_utc > expired);
-                            if net.eap_machine.is_some() && s.config.unsupported_networks
-                                .get(&net.ssid).is_some_and(|v| v.reason == "enterprise")
-                            {
+                            if s.config.unsupported_networks.get(&net.ssid).is_some_and(|v| {
+                                (net.eap_machine.is_some() && v.reason == "enterprise")
+                                    || (net.wep.is_some() && v.reason == "wep-or-wpa")
+                            }) {
                                 s.config.unsupported_networks.remove(&net.ssid);
                             }
                             if let Some(reason) =
@@ -159,7 +160,7 @@ impl Supervisor {
                                 self.save(&s);
                                 return Ok(());
                             }
-                            if net.eap_machine.is_none() {
+                            if net.eap_machine.is_none() && net.wep.is_none() {
                                 s.rt.known.remember(
                                     &net.ssid,
                                     net.passphrase.clone(),

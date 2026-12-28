@@ -16,10 +16,19 @@ pub struct WlanNetwork {
     pub security: String,
     pub windows_gcmp256: bool,
     pub eap_machine: Option<String>,
+    pub wep: Option<StaticWep>,
     pub passphrase: Option<String>,
     pub psk_hex: Option<String>,
     pub open: bool,
 }
+// Do not serialize or remember this as a general-purpose saved password.
+#[derive(Clone)]
+pub struct StaticWep {
+    shared: bool,
+    index: u8,
+    key: Vec<u8>,
+}
+
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct SavedProfile {
     pub ssid: String,
@@ -184,6 +193,33 @@ pub fn profile_xml(p: &SavedProfile, auth: &str) -> Option<String> {
         if p.auto_connect { "auto" } else { "manual" }
     ))
 }
+fn static_wep(xml: &str, ssid: &str, auth: u32, cipher: u32) -> Option<StaticWep> {
+    let security = element(xml, "security")?;
+    let auth_enc = element(security, "authEncryption")?;
+    let key = element(security, "sharedKey")?;
+    if value(element(xml, "SSID")?, "name")? != ssid
+        || !matches!((auth, value(auth_enc, "authentication")?.as_str()), (1, "open") | (2, "shared"))
+        || value(auth_enc, "encryption")? != "WEP"
+        || value(auth_enc, "useOneX").is_some_and(|v| v != "false")
+        || element(security, "OneX").is_some()
+        || value(key, "keyType")? != "networkKey"
+        || value(key, "protected")? != "false"
+    {
+        return None;
+    }
+    let index: u8 = value(security, "keyIndex").unwrap_or_else(|| "0".into()).parse().ok()?;
+    let material = value(key, "keyMaterial")?;
+    let key = match material.len() {
+        10 | 26 => hex::decode(material).ok()?,
+        5 | 13 if material.is_ascii() && !has_line_break_or_null(&material) => material.into_bytes(),
+        _ => return None,
+    };
+    if index > 3 || !matches!((cipher, key.len()), (1, 5) | (5, 13) | (0x101, 5 | 13)) {
+        return None;
+    }
+    Some(StaticWep { shared: auth == 2, index, key })
+}
+
 // Only inherit noninteractive machine policy from the current Windows association.
 // Never reinterpret a user profile as machine authentication or export EAP user data.
 fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
@@ -224,7 +260,7 @@ fn machine_eap(xml: &str, ssid: &str, auth: u32) -> Option<String> {
 
 /// Preflight only. A shared key lets the radio check the AP for CCMP or GCMP.
 pub fn unjoinable(n: &WlanNetwork) -> Option<&'static str> {
-    if n.open || n.passphrase.is_some() || n.psk_hex.is_some() || n.eap_machine.is_some() {
+    if n.wep.is_some() || n.open || n.passphrase.is_some() || n.psk_hex.is_some() || n.eap_machine.is_some() {
         return None;
     }
     Some(match n.security.as_str() {
@@ -283,7 +319,16 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
     if !mac.is_empty() {
         text += &format!("mac={mac}\r\n")
     }
-    if let Some(config) = n.eap_machine.as_deref() {
+    if let Some(wep) = &n.wep {
+        if n.security != "WEP" || n.open || n.passphrase.is_some() || n.psk_hex.is_some()
+            || n.windows_gcmp256 || n.eap_machine.is_some() || wep.index > 3
+            || !matches!(wep.key.len(), 5 | 13)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let auth = if wep.shared { 'S' } else { 'O' };
+        text += &format!("wep_static={auth}:{}:{}\r\n", wep.index, hex::encode(&wep.key));
+    } else if let Some(config) = n.eap_machine.as_deref() {
         use std::fmt::Write;
         if n.open || n.passphrase.is_some() || n.psk_hex.is_some()
             || !matches!(n.security.as_str(), "WPA2-Enterprise" | "WPA3-Enterprise")
@@ -522,6 +567,37 @@ fn can_read_personal_key(auth: u32, cipher: u32) -> bool {
 }
 
 #[test]
+fn wlan_wep_requires_explicit_matching_static_profile() {
+    let xml = "<WLANProfile><SSID><name>Fixture</name></SSID><security><authEncryption>
+        <authentication>open</authentication><encryption>WEP</encryption><useOneX>false</useOneX>
+        </authEncryption><sharedKey><keyType>networkKey</keyType><protected>false</protected>
+        <keyMaterial>abcde</keyMaterial></sharedKey><keyIndex>2</keyIndex></security></WLANProfile>";
+    let mut n = WlanNetwork {
+        ssid: "Fixture".into(),
+        security: "WEP".into(),
+        wep: Some(static_wep(xml, "Fixture", 1, 1).unwrap()),
+        ..Default::default()
+    };
+    assert!(unjoinable(&n).is_none());
+    let conf = sta_text(&n, "tap", false, false, "").unwrap();
+    assert!(conf.ends_with("wep_static=O:2:6162636465\r\n"));
+    assert!(!conf.contains("open=1") && !conf.contains("passphrase="));
+    assert!(static_wep(xml, "Fixture", 1, 5).is_none());
+    assert!(static_wep(xml, "Fixture", 1, 4).is_none());
+    assert!(static_wep(xml, "Fixture", 2, 1).is_none());
+    assert!(static_wep(xml, "Other", 1, 1).is_none());
+    for (from, to) in [("abcde", "xyz"), ("open", "WPA2PSK"), ("WEP", "AES"),
+        (">2<", ">4<"), ("false", "true"), ("abcde", "not-a-key!")] {
+        assert!(static_wep(&xml.replace(from, to), "Fixture", 1, 0x101).is_none());
+    }
+    let shared = xml.replace("open", "shared").replace("abcde", "000102030405060708090a0b0c");
+    n.wep = Some(static_wep(&shared, "Fixture", 2, 5).unwrap());
+    assert!(sta_text(&n, "tap", false, false, "").unwrap().contains("wep_static=S:2:"));
+    n.open = true;
+    assert!(sta_text(&n, "tap", false, false, "").is_err());
+}
+
+#[test]
 fn wlan_machine_eap_requires_matching_windows_policy() {
     let xml = "<WLANProfile><SSID><name>Office</name></SSID><authentication>WPA2</authentication>
         <useOneX>true</useOneX><OneX><authMode>machine</authMode><EAPConfig>
@@ -616,6 +692,14 @@ pub fn current_with_access(read_key: bool, id: Option<Uuid>) -> (Option<WlanNetw
                 open: matches!((auth, cipher), (1, 0) | (10, 4 | 8 | 9)),
                 ..Default::default()
             };
+            if read_key && matches!(auth, 1 | 2) && matches!(cipher, 1 | 5 | 0x101) {
+                n.wep = get_profile(i, &name(&b[8..520]), true)
+                    .ok()
+                    .and_then(|xml| static_wep(&xml, &n.ssid, auth, cipher));
+                if n.wep.is_some() {
+                    n.security = "WEP".into();
+                }
+            }
             if read_key && matches!(auth, 6 | 11) && matches!(cipher, 4 | 8 | 9) {
                 n.eap_machine = get_profile(i, &name(&b[8..520]), false)
                     .ok()

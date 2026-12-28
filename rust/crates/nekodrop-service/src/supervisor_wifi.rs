@@ -188,6 +188,7 @@ impl SupervisorInner {
             security,
             windows_gcmp256: false,
             eap_machine: None,
+            wep: None,
             passphrase: pass,
             psk_hex: psk,
             open,

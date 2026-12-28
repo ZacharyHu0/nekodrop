@@ -29,13 +29,93 @@ struct StationNegotiationTest final : StaDevice {
   bool sta_set_igtk(unsigned, const uint8_t *, uint64_t) override { return false; }
   bool sta_rate_control() override { return false; }
   bool sta_tlc() const override { return false; }
-  int sta_transmit(const uint8_t *, size_t, const TxRate &, bool) override { return -1; }
+  std::vector<uint8_t> sent;
+  bool device_encrypt = false;
+  int sta_transmit(const uint8_t *data, size_t len, const TxRate &, bool encrypt) override {
+    sent.assign(data, data + len);
+    device_encrypt = encrypt;
+    return 0;
+  }
   bool sta_add_rx_ba(unsigned, uint16_t, uint16_t) override { return false; }
   bool sta_remove_rx_ba(unsigned) override { return false; }
   void sta_leave() override {}
   const StaParams &sta_params() const override { return params; }
 
+  void check_static_wep() {
+    WifiStation s(*this, [](const std::string &) {});
+    s._beacon_seen = true;
+    std::vector<uint8_t> frame(36);
+    frame[34] = 0x10;
+    auto &profile = s._cfg.wep.emplace();
+    profile.length = 5;
+    profile.index = 2;
+    for (unsigned i = 0; i < 13; ++i) profile.key[i] = static_cast<uint8_t>(i + 1);
+    s.parse(frame.data(), frame.size());
+    assert(s.choose_akm().empty() && s.wep() && s._rsn_ie.empty());
+    frame[34] = 0;
+    s.parse(frame.data(), frame.size());
+    assert(!s.choose_akm().empty());
+    frame[34] = 0x10;
+    for (std::vector<uint8_t> ie : std::vector<std::vector<uint8_t>>{
+             {48, 0}, {68, 1, 1}, {221, 4, 0, 80, 242, 1}, {48, 24, 1}}) {
+      frame.resize(36);
+      frame.insert(frame.end(), ie.begin(), ie.end());
+      s.parse(frame.data(), frame.size());
+      assert(!s.choose_akm().empty());
+    }
+    frame.resize(36);
+    s.parse(frame.data(), frame.size());
+    assert(s.choose_akm().empty());
+    for (unsigned size : {5u, 13u}) {
+      profile.length = size;
+      assert(s._wep.begin(profile));
+      sta_wep::Session receiver;
+      assert(receiver.begin(profile));
+      std::vector<uint8_t> opened;
+      const uint8_t da[6] = {2, 1, 2, 3, 4, 5};
+      const uint8_t payload[] = {1, 2, 3, 4};
+      assert(!s.send_data(da, 0x0800, payload, sizeof(payload), false));
+      assert(s.send_data(da, 0x0800, payload, sizeof(payload), true));
+      assert(!device_encrypt && (sent[1] & 0x40) && sent[27] == 0x80 && sent.size() == 44);
+      assert(receiver.open(&sent[24], sent.size() - 24, opened));
+      assert(opened.size() == 12 && !std::memcmp(opened.data() + 8, payload, 4));
+      auto first = sent;
+      assert(s.send_data(da, 0x0800, payload, sizeof(payload), true));
+      assert(std::memcmp(&first[24], &sent[24], 3) != 0);
+      sent.back() ^= 1;
+      assert(!receiver.open(&sent[24], sent.size() - 24, opened) && opened.empty());
+      first[27] = 0;
+      assert(!receiver.open(&first[24], first.size() - 24, opened));
+    }
+    profile.shared = true;
+    s._state = WifiStation::State::Authenticating;
+    s.send_auth();
+    assert(sent.size() == 30 && sent[24] == 1 && sent[26] == 1);
+    auto response = sent;
+    response.resize(160);
+    response[26] = 2;
+    response[30] = 16;
+    response[31] = 128;
+    RxFrame rx{};
+    rx.data = response.data();
+    rx.len = response.size();
+    s.handle_mgmt(rx);
+    std::vector<uint8_t> opened;
+    assert(sent.size() == 168 && (sent[1] & 0x40) && s._wep.open(&sent[24], 144, opened));
+    assert(opened[0] == 1 && opened[2] == 3 && opened[6] == 16 && opened[7] == 128);
+    response[24] = 0;
+    s.handle_mgmt(rx);
+    assert(s._state == WifiStation::State::Authenticating);
+    response[24] = 1;
+    response[26] = 4;
+    rx.len = 30;
+    s.handle_mgmt(rx);
+    assert(s._state == WifiStation::State::Associating);
+    std::puts("PASS: static WEP 40/104, open/shared authentication and profile isolation");
+  }
+
   void run() {
+    check_static_wep();
     using Akm = WifiStation::Akm;
     WifiStation s(*this, [](const std::string &) {});
     s._beacon_seen = true;

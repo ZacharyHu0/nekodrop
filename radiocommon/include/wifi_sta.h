@@ -7,7 +7,8 @@
  * WPA2-Personal (AKM 2, with management frame protection when the network
  * requires it), WPA2-Personal SHA-256 (AKM 6), WPA3-Personal (SAE, AKM 8,
  * hunting and pecking or H2E) and Enhanced Open (OWE, AKM 18).
- * Windows EAPHost machine profiles use AKM 1/5. WEP and TKIP are refused at join.
+ * Windows EAPHost machine profiles use AKM 1/5.
+ * Static WEP requires an explicit Windows profile. No RSN-to-WEP fallback.
  */
 #pragma once
 
@@ -21,6 +22,7 @@
 
 #include "sta_device.h"
 #include "sta_eap.h"
+#include "sta_wep.h"
 #include "sta_mac_nat.h"
 #include "sta_tx_policy.h"
 #include "sta_rsn.h"
@@ -35,6 +37,7 @@ struct StaConfig {
   std::string psk_hex;    /* 64 hex digits */
   bool open = false;
   std::string eap_config;
+  std::optional<sta_wep::Profile> wep;
   bool require_eap_sha256 = false;
   bool require_sae = false, require_owe = false; /* preserve the selected network's authentication */
   bool windows_gcmp256 = false; /* require positive CCMP evidence before association */
@@ -66,7 +69,7 @@ struct WifiBeacon {
   bool _ap_rsn = false, _ap_ht = false, _ap_vht = false, _ap_2ss = false, _ap_wmm = false;
   sta_rsn::Pairwise _ap_pairwise = sta_rsn::Pairwise::Other;
   bool _ap_mfpc = false, _ap_mfpr = false, _ap_bip_cmac = true, _ap_h2e_only = false;
-  bool _ap_gcmp256 = false;
+  bool _ap_gcmp256 = false, _ap_wpa = false, _ap_wapi = false, _truncated_ies = false;
   bool _ap_h2e = false; /* RSNXE SAE H2E capability, distinct from the rates selector */
   bool _ap_rsn_any = false;      /* an RSN element at all, whatever its ciphers */
   uint8_t _ap_group_cipher = 0;  /* RSN group cipher suite type (2 TKIP, 4 CCMP), 0 unknown */
@@ -186,6 +189,7 @@ private:
   /* Key management for this join, from the beacon's RSN element: "" or why not. */
   std::string choose_akm();
   std::vector<uint8_t> rsn_ie() const;
+  bool wep() const { return _akm == Akm::Wep; }
   bool enterprise() const { return _akm == Akm::Eap || _akm == Akm::EapSha256; }
   bool plain() const { return _akm == Akm::None; }
   /* EAPOL-Key descriptor version: 2 (AKM 2), 3 (AKM 6), 0 (AKM-defined: SAE, OWE). */
@@ -217,6 +221,8 @@ private:
   Logger _log;
   TapAdapter _tap;
   StaConfig _cfg;
+  sta_wep::Session _wep;
+  std::vector<uint8_t> _wep_challenge;
   sta_eap::Peer _eap;
   bool _eap_ready = false;
   unsigned _eap_starts = 0;
@@ -241,7 +247,7 @@ private:
   unsigned _action_logged = 0; /* the AP's action frames, logged for the first few */
 
   /* Key management: AKM suite type in 00-0F-AC (0 = none, an open network). */
-  enum class Akm : uint8_t { None = 0, Eap = 1, Psk = 2, EapSha256 = 5, PskSha256 = 6, Sae = 8, Owe = 18 };
+  enum class Akm : uint8_t { None = 0, Eap = 1, Psk = 2, EapSha256 = 5, PskSha256 = 6, Sae = 8, Owe = 18, Wep = 255 };
   Akm _akm = Akm::Psk;
   // Fixed at join. Subsequent beacons must not change the negotiated key lengths.
   sta_rsn::Pairwise _pairwise = sta_rsn::Pairwise::Ccmp128, _group = sta_rsn::Pairwise::Ccmp128;
