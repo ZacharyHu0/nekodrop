@@ -121,6 +121,7 @@ const PORTAL_FALLBACK: &str = "http://www.msftconnecttest.com/redirect";
 pub struct Form {
     fields: Option<[Entity<Edit>; 3]>,
     expanded: Option<String>,
+    expanded_wapi: Option<bool>,
     hidden: bool,
     auto: bool,
     focus: bool,
@@ -186,6 +187,8 @@ fn security(sec: &str) -> String {
         "wpa2-psk" => "WPA2".to_owned(),
         "wpa2/3-psk" => "WPA2/WPA3".to_owned(),
         "wpa3-sae" => "WPA3".to_owned(),
+        "wapi-psk" => "WAPI-PSK".to_owned(),
+        "wapi-unsupported" => "WAPI".to_owned(),
         "owe" => L::t("wifi.sec.owe"),
         "802.1x" => L::t("wifi.sec.enterprise"),
         "wep" => "WEP".to_owned(),
@@ -221,6 +224,7 @@ impl Form {
         self.auto = true;
         self.focus = name.is_some();
         self.expanded = name;
+        self.expanded_wapi = None;
     }
     pub fn refresh(&mut self, old: &live::Snapshot, new: &live::Snapshot, cx: &mut App) {
         if old.wifi["wifiCategory"]["ticket"] != new.wifi["wifiCategory"]["ticket"] {
@@ -295,12 +299,17 @@ impl Ui {
             return;
         }
         let field = &f[if hidden { 2 } else { 0 }];
-        let cmd = join(
+        let mut cmd = join(
             &name,
             &field.read(cx).text,
             Some(hidden || self.wlan.auto),
             hidden,
         );
+        if !hidden {
+            if let Some(wapi) = self.wlan.expanded_wapi {
+                cmd["wapi"] = json!(wapi);
+            }
+        }
         field.update(cx, |v, c| {
             v.reset(String::new());
             c.notify()
@@ -739,7 +748,10 @@ fn localize_wifi_error(raw: &str) -> String {
                 _ => "\u{e872}",
             };
 
-            let expanded = self.wlan.expanded.as_ref() == Some(&name) && n["connected"] != true;
+            let wapi = sec == "wapi-psk";
+            let expanded = self.wlan.expanded.as_ref() == Some(&name)
+                && self.wlan.expanded_wapi.is_none_or(|p| p == wapi)
+                && n["connected"] != true;
             let open = matches!(sec, "open" | "owe");
             let saved = n["saved"] == true;
             let mut row = panel(
@@ -792,11 +804,14 @@ fn localize_wifi_error(raw: &str) -> String {
                     move |s, _, cx| {
                         s.wlan.error.clear();
                         if saved || open {
-                            s.dispatch(Action::Service(join(&name, "", None, false)))
+                            let mut cmd = join(&name, "", None, false);
+                            cmd["wapi"] = json!(wapi);
+                            s.dispatch(Action::Service(cmd))
                         } else {
                             let next =
-                                (s.wlan.expanded.as_ref() != Some(&name)).then(|| name.clone());
+                                (!expanded).then(|| name.clone());
                             s.wlan.expand(next, cx);
+                            s.wlan.expanded_wapi = Some(wapi);
                         }
                     },
                 ));
@@ -914,7 +929,7 @@ fn localize_wifi_error(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{example, join, json, title};
+    use super::{example, join, json, security, title};
 
     #[tokio::test]
     async fn category_pipe_retries_busy_but_not_missing() {
@@ -949,6 +964,12 @@ mod tests {
         v["stationRetained"] = json!(false);
         assert_eq!(title(&v), "Wi-Fi");
     }
+    #[test]
+    fn wapi_label() {
+        assert_eq!(security("wapi-psk"), "WAPI-PSK");
+        assert_eq!(security("wapi-unsupported"), "WAPI");
+    }
+
     #[test]
     fn join_command() {
         assert_eq!(

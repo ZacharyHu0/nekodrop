@@ -353,6 +353,16 @@ fn sta_text(n: &WlanNetwork, tap: &str, accel: bool, he: bool, mac: &str) -> io:
     let ba = accel as u8;
     let mut text=format!("ssid={}\r\nbssid={}\r\nchannel={}\r\ntap={tap}\r\nba={ba}\r\ntap_writers={ba}\r\nhe={}\r\n",n.ssid,n.bssid,n.channel,he as u8);
     match n.security.as_str() {
+        "wapi-psk" => {
+            if n.open || n.wep.is_some() || n.windows_wpa.is_some() || n.eap_machine.is_some()
+                || n.windows_gcmp256 || n.passphrase.is_some() == n.psk_hex.is_some()
+                || n.passphrase.as_ref().is_some_and(|p| !(8..=63).contains(&p.len()))
+                || n.psk_hex.as_ref().is_some_and(|k| k.len() != 64 || !k.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            text.push_str("require_wapi=1\r\n");
+        }
         "WPA3" | "wpa3-sae" => text.push_str("require_sae=1\r\n"),
         "OWE" | "owe" => text.push_str("require_owe=1\r\n"),
         _ => {}
@@ -1179,6 +1189,7 @@ pub fn selftest() {
     for (security, flag) in [
         ("WPA3", "require_sae=1"),
         ("wpa3-sae", "require_sae=1"),
+        ("wapi-psk", "require_wapi=1"),
         ("OWE", "require_owe=1"),
         ("owe", "require_owe=1"),
     ] {
