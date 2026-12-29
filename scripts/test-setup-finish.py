@@ -9,34 +9,32 @@ import time
 
 user = ct.WinDLL("user32")
 callback = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-user.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
+user.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
 user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
-user.EnumChildWindows.argtypes = [wt.HWND, callback, wt.LPARAM]
+user.GetDlgItem.argtypes = [wt.HWND, ct.c_int]
+user.GetDlgItem.restype = wt.HWND
 
 
-def acknowledge_failure():
-    # Only click OK in the dialog containing this fixture's unique marker.
+def acknowledge_failure(pid):
+    # Inno's loader creates a child process. Do not depend on reading text
+    # across processes or touch dialogs outside the in-progress test wizard.
     seen = False
 
     @callback
-    def visit(hwnd, _):
-        nonlocal seen
-        text = ct.create_unicode_buffer(1024)
-        user.GetWindowTextW(hwnd, text, len(text))
-        if "FixtureFailure845" in text.value:
-            seen = True
-        return True
-
-    @callback
     def dialog(hwnd, _):
+        nonlocal seen
+        owner = wt.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ct.byref(owner))
+        if owner.value != pid:
+            return True
         name = ct.create_unicode_buffer(128)
         user.GetClassNameW(hwnd, name, len(name))
         if name.value == "#32770":
-            user.EnumChildWindows(hwnd, visit, 0)
-            if seen:
-                user.PostMessageW(hwnd, 0x0111, 1, 0)  # WM_COMMAND / IDOK
-                return False
+            ok = user.GetDlgItem(hwnd, 1)
+            if ok:
+                seen = bool(user.PostMessageW(ok, 0x00F5, 0, 0))  # BM_CLICK
+                return not seen
         return True
 
     user.EnumWindows(dialog, 0)
@@ -65,8 +63,14 @@ Source: "install.ps1"; DestDir: "{tmp}\nekodrop-stage"
 [Code]
 """
 PAGES = """
+function FixtureProcessId: LongWord;
+  external 'GetCurrentProcessId@kernel32.dll stdcall';
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  Log('Fixture845: page ' + IntToStr(CurPageID));
+  if CurPageID = wpInstalling then
+    SaveStringToFile('FIXTURE_PID', IntToStr(FixtureProcessId), False);
   if CurPageID = wpFinished then begin
     Log('Fixture845: reached wpFinished');
     PostMessage(WizardForm.NextButton.Handle, $00F5, 0, 0);
@@ -78,6 +82,8 @@ end;
 def run(root, failure):
     log = root / "wizard.log"
     cmd = [str(root / "WizardFixture.exe"), "/SP-", "/NORESTART", f"/LOG={log}"]
+    marker = root / "wizard.pid"
+    marker.unlink(missing_ok=True)
     proc = subprocess.Popen(cmd, cwd=root)
     deadline = time.monotonic() + 40
     seen = False
@@ -85,13 +91,17 @@ def run(root, failure):
         while proc.poll() is None:
             if time.monotonic() > deadline:
                 raise TimeoutError("Wizard did not close")
-            if not seen:
-                seen = acknowledge_failure()
+            if failure and not seen and marker.exists():
+                pid = marker.read_text(encoding="ascii").strip()
+                if pid.isdecimal():
+                    seen = acknowledge_failure(int(pid))
             time.sleep(0.15)
     finally:
         if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+            if log.exists():
+                print(log.read_bytes()[-2500:].decode("utf-8", "replace"))
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], check=False)
+            proc.wait(timeout=10)
     finished = b"Fixture845: reached wpFinished" in log.read_bytes().replace(b"\0", b"")
     print(f"component_failure={failure} error_dialog={seen} wpFinished={finished} exit={proc.returncode}")
     assert (seen, finished, proc.returncode) == (failure, not failure, int(failure))
@@ -103,6 +113,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # Only the component process is a stub. Never install a client, service or driver.
     for failure in (True, False):
         (root / "install.ps1").write_text("exit 23\n" if failure else "exit 0\n", encoding="ascii")
-        (root / "test.iss").write_text(FIXTURE + code + PAGES, encoding="utf-8-sig")
+        fixture = FIXTURE.replace("FIXTURE_TARGET", str(root / "app"))
+        pages = PAGES.replace("FIXTURE_PID", str(root / "wizard.pid").replace("'", "''"))
+        (root / "test.iss").write_text(fixture + code + pages, encoding="utf-8-sig")
         subprocess.run([sys.argv[1], "/Q", "test.iss"], cwd=root, check=True)
         run(root, failure)
