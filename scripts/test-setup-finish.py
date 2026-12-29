@@ -71,10 +71,11 @@ begin
   Log('Fixture845: page ' + IntToStr(CurPageID));
   if CurPageID = wpInstalling then
     SaveStringToFile('FIXTURE_PID', IntToStr(FixtureProcessId), False);
-  if CurPageID = wpFinished then begin
+  if CurPageID = wpFinished then
     Log('Fixture845: reached wpFinished');
+  // Inno can show the Ready page if all earlier pages are disabled.
+  if (CurPageID <> wpInstalling) and (CurPageID <> wpPreparing) then
     PostMessage(WizardForm.NextButton.Handle, $00F5, 0, 0);
-  end;
 end;
 """
 
@@ -98,8 +99,9 @@ def run(root, failure):
             time.sleep(0.15)
     finally:
         if proc.poll() is None:
+            print(f"Timed out: pid_saved={marker.exists()}, error_dialog={seen}", flush=True)
             if log.exists():
-                print(log.read_bytes()[-2500:].decode("utf-8", "replace"))
+                print(ascii(log.read_bytes()[-5000:].decode("utf-8-sig", "replace")), flush=True)
             subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], check=False)
             proc.wait(timeout=10)
     finished = b"Fixture845: reached wpFinished" in log.read_bytes().replace(b"\0", b"")
