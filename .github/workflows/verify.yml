@@ -87,7 +87,16 @@ jobs:
           def read(p):
               return pathlib.Path(p).read_text(encoding='utf-8').replace('\r\n', '\n')
 
-          m = re.search(r'^#define AppVersion "([^"]+)"', read('installer/nekodrop.iss'), re.M)
+          setup = read('installer/nekodrop.iss')
+          # #845: a non-zero post-install exit must not lead to a success page.
+          code = setup.split('[Code]', 1)[1]
+          guards = ' '.join(line.split('//', 1)[0] for line in code.splitlines())
+          guards = ' '.join(guards.lower().split())
+          assert 'if code <> 0 then begin installfailed := true;' in guards, 'lost component failure flag'
+          assert 'function shouldskippage(pageid: integer): boolean; begin result := (pageid = wpfinished) and installfailed; end;' in guards, 'failed setup must skip only the finish page'
+          assert 'function getcustomsetupexitcode: integer; begin if installfailed then result := 1' in guards, 'failed setup must return nonzero'
+          print('PASS: installer failure guards (#845)')
+          m = re.search(r'^#define AppVersion "([^"]+)"', setup, re.M)
           assert m, 'missing #define AppVersion in installer/nekodrop.iss'
           ver = m.group(1)
 

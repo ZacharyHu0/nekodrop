@@ -184,6 +184,13 @@ begin
   Result := not InstallFailed and (not ServiceDisabled or LanShareOnlyInstall);
 end;
 
+// install.ps1 runs in ssPostInstall, after Inno has copied the staging files.
+// On failure the error dialog is the final result, not a success page (#845).
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpFinished) and InstallFailed;
+end;
+
 function GetCustomSetupExitCode: Integer;
 begin
   if InstallFailed then
