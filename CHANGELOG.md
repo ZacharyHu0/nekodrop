@@ -6,6 +6,24 @@
 
 ---
 
+## v3.8.5 (Preview / 预览版)
+
+### 中文
+
+- 「设置 → 常规」新增「关闭首页时退出」。默认仍隐藏到托盘。开启后，点首页的关闭按钮或按 Alt+F4 会退出并中断正在进行的传输，点击面板外部仍只隐藏窗口（#842）。
+- 改进 MT7921 在切换信道和重新接管时的重置流程。关闭网卡时若无法确认 DMA 已停止或清理完成，服务会暂停自动重启和驱动切换，直到恢复检查通过（#835）。
+- 修复系统组件安装失败后向导仍显示安装成功的问题。确认错误提示后安装程序直接退出，并保留失败退出码和日志路径（#845、#847）。
+- 修复传输停滞后仍显示旧速度的问题。连续两秒没有进度时清除速度，恢复传输后重新采样。混合发送文件和文件夹时，历史容量统计会参考传输进度（#848）。
+
+### English
+
+- Settings → General now offers “Quit when closing the Home panel”. It is off by default. When enabled, closing Home with the close button or Alt+F4 quits the app and interrupts transfers. Clicking outside still hides the panel (#842).
+- Improve MT7921 resets during channel changes and radio restarts. When shutdown cannot verify DMA stop or cleanup, automatic restarts and driver switching stay paused until recovery is verified (#835).
+- If system components fail to install, Setup now exits after the error dialog instead of showing a success page. It retains the failure exit code and log location (#845, #847).
+- Clear stale transfer speeds after two seconds without progress and sample again when bytes resume. History now uses reported progress when sending files and folders together (#848).
+
+---
+
 ## v3.8.4 (Preview / 预览版)
 
 ### 中文
