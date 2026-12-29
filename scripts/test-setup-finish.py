@@ -12,30 +12,44 @@ callback = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 user.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
 user.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
 user.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
-user.GetDlgItem.argtypes = [wt.HWND, ct.c_int]
-user.GetDlgItem.restype = wt.HWND
+user.EnumChildWindows.argtypes = [wt.HWND, callback, wt.LPARAM]
+user.IsWindowVisible.argtypes = [wt.HWND]
+user.IsWindowEnabled.argtypes = [wt.HWND]
 
 
-def acknowledge_failure(pid):
-    # Inno's loader creates a child process. Do not depend on reading text
-    # across processes or touch dialogs outside the in-progress test wizard.
+def window_class(hwnd):
+    name = ct.create_unicode_buffer(128)
+    user.GetClassNameW(hwnd, name, len(name))
+    return name.value
+
+
+def acknowledge_failure(pid, loader):
+    # Depending on the Inno theme, OK is a native Button or a TNewButton.
+    # Only called after the stub's failure marker appears in the setup log.
     seen = False
+
+    @callback
+    def button(hwnd, _):
+        nonlocal seen
+        if (window_class(hwnd).lower().endswith("button") and
+                user.IsWindowVisible(hwnd) and user.IsWindowEnabled(hwnd)):
+            print("Acknowledging fixture dialog:", window_class(hwnd), flush=True)
+            seen = bool(user.PostMessageW(hwnd, 0x00F5, 0, 0))  # BM_CLICK
+        return not seen
 
     @callback
     def dialog(hwnd, _):
         nonlocal seen
         owner = wt.DWORD()
         user.GetWindowThreadProcessId(hwnd, ct.byref(owner))
-        if owner.value != pid:
+        if owner.value not in (pid, loader) or not user.IsWindowVisible(hwnd):
             return True
-        name = ct.create_unicode_buffer(128)
-        user.GetClassNameW(hwnd, name, len(name))
-        if name.value == "#32770":
-            ok = user.GetDlgItem(hwnd, 1)
-            if ok:
-                seen = bool(user.PostMessageW(ok, 0x00F5, 0, 0))  # BM_CLICK
-                return not seen
-        return True
+        if window_class(hwnd) != "TWizardForm" and user.IsWindowEnabled(hwnd):
+            print("Fixture window:", window_class(hwnd), flush=True)
+            user.EnumChildWindows(hwnd, button, 0)
+            if not seen and window_class(hwnd) == "#32770":
+                seen = bool(user.PostMessageW(hwnd, 0x0111, 1, 0))  # WM_COMMAND / IDOK
+        return not seen
 
     user.EnumWindows(dialog, 0)
     return seen
@@ -45,7 +59,7 @@ FIXTURE = r"""
 [Setup]
 AppName=NekodropWizardFixture845
 AppVersion=1
-DefaultDirName={tmp}\fixture845
+DefaultDirName=FIXTURE_TARGET
 DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -94,8 +108,8 @@ def run(root, failure):
                 raise TimeoutError("Wizard did not close")
             if failure and not seen and marker.exists():
                 pid = marker.read_text(encoding="ascii").strip()
-                if pid.isdecimal():
-                    seen = acknowledge_failure(int(pid))
+                if pid.isdecimal() and b"FixtureFailure845" in log.read_bytes().replace(b"\0", b""):
+                    seen = acknowledge_failure(int(pid), proc.pid)
             time.sleep(0.15)
     finally:
         if proc.poll() is None:
@@ -104,7 +118,9 @@ def run(root, failure):
                 print(ascii(log.read_bytes()[-5000:].decode("utf-8-sig", "replace")), flush=True)
             subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], check=False)
             proc.wait(timeout=10)
-    finished = b"Fixture845: reached wpFinished" in log.read_bytes().replace(b"\0", b"")
+    trace = log.read_bytes().replace(b"\0", b"")
+    finished = b"Fixture845: reached wpFinished" in trace
+    assert (b"FixtureFailure845" in trace) == failure
     print(f"component_failure={failure} error_dialog={seen} wpFinished={finished} exit={proc.returncode}")
     assert (seen, finished, proc.returncode) == (failure, not failure, int(failure))
 
