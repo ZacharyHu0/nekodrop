@@ -243,25 +243,28 @@ pub fn sanitize_incoming_relative_path(raw: &str) -> (Vec<String>, String) {
     const SUFFIX: usize = 17; // '~' and 16 hex digits
     let mut dirs: Vec<String> = Vec::new();
     let mut remaining = MAX_DIR_UTF16_LEN;
-    for &seg in &parts {
+    for (index, &seg) in parts.iter().enumerate() {
         let mut name = sanitize_incoming_name_with_fallback(seg, "");
         if name.is_empty() || name == "." || name == ".." {
             continue;
         }
         let len = utf16_len(&name);
-        if dirs.len() == MAX_DIR_DEPTH || remaining <= len.min(SUFFIX) {
-            // Even an alias cannot fit. Replace as little of the tail as
-            // possible with a directory keyed by the entire original path.
-            while dirs.len() == MAX_DIR_DEPTH || remaining <= SUFFIX {
-                remaining += utf16_len(&dirs.pop().unwrap()) + 1;
+        // Always reserve one terminal alias, even for a direct file: its
+        // siblings may arrive in a later batch with additional subfolders.
+        let available = remaining - (SUFFIX + 1);
+        if dirs.len() + 1 == MAX_DIR_DEPTH || available <= len.min(SUFFIX) {
+            // Last slot: keep a single fitting name, otherwise fold the
+            // remaining path here. Never pop an already allocated parent.
+            if index + 1 != parts.len() || len >= remaining {
+                name = directory_suffix(&parts.join("/"));
             }
-            dirs.push(directory_suffix(&parts.join("/")));
+            dirs.push(name);
             break;
         }
-        if len >= remaining {
-            // Leave space for another alias where possible. Hash the full
-            // component, not the leaf sanitizer's first 199 UTF-16 units.
-            let limit = (remaining - 1).saturating_sub(SUFFIX + 1).clamp(SUFFIX, 120);
+        if len >= available {
+            // Hash the full component, not the leaf sanitizer's first
+            // 199 UTF-16 units. Keep room for ordinary subfolders, too.
+            let limit = (available - 1).min(120);
             let prefix = fit_stem(&name, limit - SUFFIX).trim_end_matches(is_trailing_pad);
             name = format!("{prefix}{}", directory_suffix(seg));
         }
@@ -451,7 +454,19 @@ mod relative_path_tests {
     fn long_albums_keep_their_own_directories() {
         let album = "长".repeat(170);
         let path = |s: &str| sanitize_incoming_relative_path(s).0;
-        assert_eq!(path(&format!("download/{album}/a")), ["download", album.as_str()]);
+        let fitting = "长".repeat(152);
+        assert_eq!(path(&format!("download/{fitting}/a")), ["download", fitting.as_str()]);
+        // Includes the old exact-fit boundary: a 170-unit name used to
+        // leave no space at all for a subfolder in a later transfer.
+        for len in [152, 153, 154, 169, 170, 171] {
+            let parent = format!("download/{}", "长".repeat(len));
+            let direct = path(&format!("{parent}/a"));
+            let nested = path(&format!("{parent}/sub/b"));
+            assert_eq!(direct.len(), 2);
+            assert_eq!(nested.len(), 3);
+            assert_eq!(direct, nested[..2]);
+            assert_eq!(nested[2], "sub");
+        }
         let dirs = path(&format!("download/{album}长/00000001.webp"));
         assert_eq!(dirs.len(), 2);
         assert_eq!(dirs[0], "download");
