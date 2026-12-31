@@ -2301,7 +2301,9 @@ int main(int argc, char **argv) {
           const bool on = yield.paused && sta->yielded();
           if (busy_notice.announced && eligible && !ap_busy && !hold_for_ba)
             log_line("station: the access point is quiet; back to 4.5 s AWDL bursts");
-          if (busy_notice.begin(eligible, ap_busy, on, yield.max_pause_us < yield_max_base)) {
+          // Ignore BA negotiation, warmup and bounded Ma turns even if shorter than the base.
+          const bool busy_profile = !hold_for_ba && (be201_interactive || !ba_grace);
+          if (busy_notice.begin(eligible, ap_busy, on && busy_profile, yield.max_pause_us, busy_pause)) {
             if (be201_interactive)
               log_line("station: Windows is sending; BE201 1500 ms AWDL bursts / 100 ms Wi-Fi visits");
             else

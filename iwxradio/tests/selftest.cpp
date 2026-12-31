@@ -1170,15 +1170,16 @@ int main(int argc, char **argv) {
     }
     {
       sta_yield::BusyNotice notice;
-      CHECK(!notice.begin(false, true, false, true), "same channel cannot report shortened AWDL bursts");
-      CHECK(!notice.begin(true, true, false, true), "idle AWDL or refused pause is not a burst");
-      CHECK(!notice.begin(true, true, true, false), "BA hold is not a shortened burst");
-      CHECK(notice.begin(true, true, true, true), "first applied short burst is reported");
-      CHECK(!notice.begin(true, true, false, true) && !notice.begin(true, true, true, true),
+      CHECK(!notice.begin(false, true, false, 200000, 200000), "same channel cannot report shortened AWDL bursts");
+      CHECK(!notice.begin(true, true, false, 200000, 200000), "idle AWDL or refused pause is not a burst");
+      CHECK(!notice.begin(true, true, true, 15000000, 200000), "BA hold is not a burst even under 120 s hold");
+      CHECK(!notice.begin(true, true, true, 250000, 200000), "bounded Ma turn is not an AP burst");
+      CHECK(notice.begin(true, true, true, 200000, 200000), "first applied short burst is reported");
+      CHECK(!notice.begin(true, true, false, 200000, 200000) && !notice.begin(true, true, true, 200000, 200000),
             "AP visits do not duplicate a busy period");
-      CHECK(!notice.begin(false, true, false, true) && notice.begin(true, true, true, true),
+      CHECK(!notice.begin(false, true, false, 200000, 200000) && notice.begin(true, true, true, 200000, 200000),
             "reassociation starts a new busy period");
-      CHECK(!notice.begin(true, false, true, false) && notice.begin(true, true, true, true),
+      CHECK(!notice.begin(true, false, true, false) && notice.begin(true, true, true, 200000, 200000),
             "quiet traffic rearms the notice");
     }
     {

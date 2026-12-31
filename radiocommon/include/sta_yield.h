@@ -123,9 +123,11 @@ private:
 struct BusyNotice {
   bool announced = false;
 
-  bool begin(bool eligible, bool busy, bool yielded, bool shortened) {
+  // Match the applied busy profile, not just a decrease relative to the
+  // default: a 15 s BA hold also looks short against --sta-yield-hold (120 s).
+  bool begin(bool eligible, bool busy, bool yielded, uint64_t applied_us, uint64_t busy_us) {
     if (!eligible || !busy) announced = false;
-    if (announced || !eligible || !busy || !yielded || !shortened) return false;
+    if (announced || !eligible || !busy || !yielded || applied_us != busy_us) return false;
     announced = true;
     return true;
   }
