@@ -1179,7 +1179,7 @@ int main(int argc, char **argv) {
             "AP visits do not duplicate a busy period");
       CHECK(!notice.begin(false, true, false, 200000, 200000) && notice.begin(true, true, true, 200000, 200000),
             "reassociation starts a new busy period");
-      CHECK(!notice.begin(true, false, true, false) && notice.begin(true, true, true, 200000, 200000),
+      CHECK(!notice.begin(true, false, true, 4500000, 200000) && notice.begin(true, true, true, 200000, 200000),
             "quiet traffic rearms the notice");
     }
     {
