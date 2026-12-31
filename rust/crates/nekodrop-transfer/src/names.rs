@@ -253,12 +253,25 @@ pub fn sanitize_incoming_relative_path(raw: &str) -> (Vec<String>, String) {
         // siblings may arrive in a later batch with additional subfolders.
         let available = remaining - (SUFFIX + 1);
         if dirs.len() + 1 == MAX_DIR_DEPTH || available <= len.min(SUFFIX) {
-            // Last slot: keep a single fitting name, otherwise fold the
-            // remaining path here. Never pop an already allocated parent.
-            if index + 1 != parts.len() || len >= remaining {
-                name = directory_suffix(&parts.join("/"));
+            // The reserve can still hold several short names (e.g. c/sub).
+            // Only fold a tail if the actual sanitized path cannot fit.
+            let start = dirs.len();
+            for &part in &parts[index..] {
+                let next = sanitize_incoming_name_with_fallback(part, "");
+                if next.is_empty() {
+                    continue;
+                }
+                let cost = utf16_len(&next) + 1;
+                if cost > remaining || dirs.len() == MAX_DIR_DEPTH {
+                    // No room for every level. Preserve distinct paths and
+                    // leaf names rather than merging files into an ancestor.
+                    dirs.truncate(start);
+                    dirs.push(directory_suffix(&parts.join("/")));
+                    break;
+                }
+                remaining -= cost;
+                dirs.push(next);
             }
-            dirs.push(name);
             break;
         }
         if len >= available {
@@ -486,6 +499,20 @@ mod relative_path_tests {
         let shortened = path(&format!("{emoji}/a"));
         let (prefix, _) = shortened[0].split_once('~').unwrap();
         assert!(prefix.graphemes(true).all(|g| g == "👩‍💻"));
+    }
+
+    #[test]
+    fn terminal_reserve_keeps_short_subtrees_together() {
+        // 9 + 153 used, 18 left. A direct file and c/sub must share c.
+        let parent = format!("download/{}/c", "x".repeat(152));
+        let direct = sanitize_incoming_relative_path(&format!("{parent}/.ehviewer")).0;
+        let nested = sanitize_incoming_relative_path(&format!("{parent}/sub/page.webp")).0;
+        assert_eq!(direct[2], "c");
+        assert_eq!(direct, nested[..3]);
+        assert_eq!(nested[3], "sub");
+        let exact = sanitize_incoming_relative_path(&format!("{parent}/123456789012345/a")).0;
+        assert_eq!(exact.iter().map(|s| utf16_len(s) + 1).sum::<usize>(), 180);
+        assert_eq!(direct, exact[..3]);
     }
 
     #[test]
