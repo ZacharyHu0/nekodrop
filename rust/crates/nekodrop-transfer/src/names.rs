@@ -238,57 +238,37 @@ pub fn sanitize_incoming_relative_path(raw: &str) -> (Vec<String>, String) {
     };
     let leaf = sanitize_incoming_name(last);
 
-    // Keep the original component for the suffix: the leaf sanitizer itself
-    // can truncate two long siblings to the same first 199 UTF-16 units.
+    // Decide each name from its prefix only. A longer child must never
+    // change the album name used for files directly inside that album.
     const SUFFIX: usize = 17; // '~' and 16 hex digits
-    let mut dirs: Vec<(&str, String, usize)> = Vec::new();
-    let mut minimum = 0;
+    let mut dirs: Vec<String> = Vec::new();
+    let mut remaining = MAX_DIR_UTF16_LEN;
     for &seg in &parts {
-        let cleaned = sanitize_incoming_name_with_fallback(seg, "");
-        if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        let mut name = sanitize_incoming_name_with_fallback(seg, "");
+        if name.is_empty() || name == "." || name == ".." {
             continue;
         }
-        let len = utf16_len(&cleaned);
-        if dirs.len() == MAX_DIR_DEPTH || minimum + len.min(SUFFIX) + 1 > MAX_DIR_UTF16_LEN {
-            // Even aliases cannot all fit. Give the remaining path its own
-            // directory, never the ancestor used by a different transfer.
-            while dirs.len() == MAX_DIR_DEPTH || minimum + SUFFIX + 1 > MAX_DIR_UTF16_LEN {
-                let (_, _, n) = dirs.pop().unwrap();
-                minimum -= n.min(SUFFIX) + 1;
+        let len = utf16_len(&name);
+        if dirs.len() == MAX_DIR_DEPTH || remaining <= len.min(SUFFIX) {
+            // Even an alias cannot fit. Replace as little of the tail as
+            // possible with a directory keyed by the entire original path.
+            while dirs.len() == MAX_DIR_DEPTH || remaining <= SUFFIX {
+                remaining += utf16_len(&dirs.pop().unwrap()) + 1;
             }
-            dirs.push(("", directory_suffix(&parts.join("/")), SUFFIX));
+            dirs.push(directory_suffix(&parts.join("/")));
             break;
         }
-        minimum += len.min(SUFFIX) + 1;
-        dirs.push((seg, cleaned, len));
-    }
-
-    // Leave short components alone. For over-budget paths use a common
-    // ceiling so the first long component cannot consume a later one's slot.
-    let fits = |limit| {
-        dirs.iter().map(|&(_, _, n)| n.min(limit) + 1).sum::<usize>() <= MAX_DIR_UTF16_LEN
-    };
-    if !fits(MAX_DIR_UTF16_LEN) {
-        // Leave room for ordinary children of a shortened album so they
-        // normally share the same parent as files directly in the album.
-        let mut lo = SUFFIX;
-        let mut hi = MAX_DIR_UTF16_LEN * 2 / 3;
-        while lo < hi {
-            let mid = (lo + hi).div_ceil(2);
-            if fits(mid) {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
+        if len >= remaining {
+            // Leave space for another alias where possible. Hash the full
+            // component, not the leaf sanitizer's first 199 UTF-16 units.
+            let limit = (remaining - 1).saturating_sub(SUFFIX + 1).clamp(SUFFIX, 120);
+            let prefix = fit_stem(&name, limit - SUFFIX).trim_end_matches(is_trailing_pad);
+            name = format!("{prefix}{}", directory_suffix(seg));
         }
-        for (raw, name, len) in &mut dirs {
-            if *len > lo {
-                let prefix = fit_stem(name, lo - SUFFIX).trim_end_matches(is_trailing_pad);
-                *name = format!("{prefix}{}", directory_suffix(raw));
-            }
-        }
+        remaining -= utf16_len(&name) + 1;
+        dirs.push(name);
     }
-    (dirs.into_iter().map(|(_, name, _)| name).collect(), leaf)
+    (dirs, leaf)
 }
 
 fn directory_suffix(raw: &str) -> String {
@@ -477,7 +457,12 @@ mod relative_path_tests {
         assert_eq!(dirs[0], "download");
         assert!(dirs[1].starts_with('长'));
         assert_eq!(dirs, path(&format!(r"download\{album}长\.ehviewer")));
-        assert_eq!(dirs, path(&format!("download/{album}长/sub/b"))[..2]);
+        for child in ["sub".to_owned(), "c".repeat(50), "长".repeat(200)] {
+            let nested = path(&format!("download/{album}长/{child}/b"));
+            assert_eq!(nested.len(), 3);
+            assert_eq!(dirs, nested[..2]);
+            assert!(nested.iter().map(|s| utf16_len(s) + 1).sum::<usize>() <= 180);
+        }
         assert!(dirs.iter().map(|s| utf16_len(s) + 1).sum::<usize>() <= 180);
 
         let shared = "x".repeat(220);
