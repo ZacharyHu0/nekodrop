@@ -118,6 +118,19 @@ private:
   uint64_t _busy_us = 0;
 };
 
+// AP activity alone does not mean the station yielded (#888). Announce a
+// shortened burst once per busy period, not once per scheduled AP visit.
+struct BusyNotice {
+  bool announced = false;
+
+  bool begin(bool eligible, bool busy, bool yielded, bool shortened) {
+    if (!eligible || !busy) announced = false;
+    if (announced || !eligible || !busy || !yielded || !shortened) return false;
+    announced = true;
+    return true;
+  }
+};
+
 enum class Action { None, Pause, Resume };
 enum class Why { None, Busy, Idle, Visit, Ineligible };
 

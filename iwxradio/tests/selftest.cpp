@@ -1169,6 +1169,19 @@ int main(int argc, char **argv) {
       CHECK(!early, "the visit lasts its full time");
     }
     {
+      sta_yield::BusyNotice notice;
+      CHECK(!notice.begin(false, true, false, true), "same channel cannot report shortened AWDL bursts");
+      CHECK(!notice.begin(true, true, false, true), "idle AWDL or refused pause is not a burst");
+      CHECK(!notice.begin(true, true, true, false), "BA hold is not a shortened burst");
+      CHECK(notice.begin(true, true, true, true), "first applied short burst is reported");
+      CHECK(!notice.begin(true, true, false, true) && !notice.begin(true, true, true, true),
+            "AP visits do not duplicate a busy period");
+      CHECK(!notice.begin(false, true, false, true) && notice.begin(true, true, true, true),
+            "reassociation starts a new busy period");
+      CHECK(!notice.begin(true, false, true, false) && notice.begin(true, true, true, true),
+            "quiet traffic rearms the notice");
+    }
+    {
       /* Whether the access point is in use, from the station's own byte counts
        * (sta_yield.h): the BE211 gives it a share of the air only while it is.
        * Bytes, not frames: an idle network still carries mDNS, ARP and other
