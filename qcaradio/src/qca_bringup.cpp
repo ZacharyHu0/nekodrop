@@ -1025,8 +1025,11 @@ BringupResult run_stage3_bringup(IQcaMmio &bus, IDmaHost &dma, IContigAllocator 
                   " count=" + std::to_string(count) + " total=" +
                   std::to_string(req_total >> 10) + " KiB max_cfg=" +
                   std::to_string(max_layouts) + " [" + hstr + "]");
+    const AlignPolicy effective_align =
+        cfg.mem_align_explicit ? cfg.mem_align
+                               : default_wlfw_align_for_board(cfg.subven, cfg.subdev);
     const MemPlanResult plan =
-        plan_wlfw_memory(std::span<const WcnWlfwMemory>(segs, count), wlfw_alloc, cfg.mem_align,
+        plan_wlfw_memory(std::span<const WcnWlfwMemory>(segs, count), wlfw_alloc, effective_align,
                          cfg.coherent_limit, cfg.allow_delayed_retry, is_retry, cfg.skip_caldb);
     if (plan.status == MemPlanStatus::Failed) {
       res.error = "WLFW memory plan failed: " + plan.note;

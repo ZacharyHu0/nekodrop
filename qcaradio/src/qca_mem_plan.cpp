@@ -47,6 +47,13 @@ void DmaPoolAllocator::release_all() {
   /* DmaPool owns pages for its entire lifetime (released only after chip reset). */
 }
 
+AlignPolicy default_wlfw_align_for_board(uint16_t subven, uint16_t subdev) {
+  if (subven == 0x17AAu && subdev == 0xE0E6u) {
+    return AlignPolicy::AlignAuto;
+  }
+  return AlignPolicy::Align64K;
+}
+
 size_t wlfw_segment_align(uint32_t size, AlignPolicy policy) {
   constexpr size_t k64K = 64u * 1024u;
   if (policy == AlignPolicy::Align4K) return 4096u;

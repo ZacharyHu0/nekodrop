@@ -250,9 +250,12 @@ void test_wlfw_memory_plan_and_delayed_retry() {
   assert((r_pow2.segments[0].address & ((8u << 20) - 1u)) == 0u);
   assert(r_pow2.total_allocated_bytes == 7012352u + 65536u);
 
-  /* 1b. Under default AlignAuto on an unfragmented host, >512 KiB segments require
-   * power-of-2 alignment (8 MiB for 7 MiB) so WCN7850 does not SYSERR on Round 1, while
-   * <=512 KiB segments keep 64 KiB alignment. Explicit Align64K stays strictly 64 KiB. */
+  /* 1b. Board default policy: existing boards (E0F7105B, 80001EAC) keep Align64K;
+   * new board E0E617AA uses AlignAuto (pow2 for >512 KiB, 64 KiB for <=512 KiB). */
+  assert(qca::default_wlfw_align_for_board(0x105Bu, 0xE0F7u) == qca::AlignPolicy::Align64K);
+  assert(qca::default_wlfw_align_for_board(0x1EACu, 0x8000u) == qca::AlignPolicy::Align64K);
+  assert(qca::default_wlfw_align_for_board(0x17AAu, 0xE0E6u) == qca::AlignPolicy::AlignAuto);
+
   FakeContigAlloc ample_auto;
   ample_auto.next_pa = 0x10010000u; /* 64 KiB aligned, NOT 8 MiB aligned */
   auto r_auto_big =
@@ -262,14 +265,56 @@ void test_wlfw_memory_plan_and_delayed_retry() {
   assert((r_auto_big.segments[0].address & ((8u << 20) - 1u)) == 0u);
   assert((r_auto_big.segments[1].address & 0xFFFFu) == 0u);
 
-  FakeContigAlloc ample64k;
-  ample64k.next_pa = 0x10010000u; /* 64 KiB aligned, NOT 8 MiB aligned */
-  auto r_64k_big =
-      qca::plan_wlfw_memory(big_req, ample64k, qca::AlignPolicy::Align64K, qca::kDma32Limit, false,
-                            false);
-  assert(r_64k_big.status == qca::MemPlanStatus::Ready);
-  assert(r_64k_big.segments[0].address == 0x10010000u);
-  assert((r_64k_big.segments[1].address & 0xFFFFu) == 0u);
+  /* 1c. Simulated allocator accepting <=64 KiB alignment and failing larger alignments:
+   * existing boards (Align64K) succeed on first attempt, retry, and no-retry paths;
+   * E0E617AA (AlignAuto) never relaxes >512 KiB alignment (DelayedRetry on first try
+   * with retry enabled, Failed on retry or no-retry, Ready on <=512 KiB chunks). */
+  struct AlignCapAlloc final : qca::IContigAllocator {
+    uint64_t next_pa = 0x10010000u; /* 64 KiB aligned, NOT 8 MiB aligned */
+    size_t max_align = 64u * 1024u;
+    int release_calls = 0;
+    bool alloc(size_t bytes, size_t align, uint64_t &pa_out) override {
+      if (align > max_align) return false;
+      const uint64_t aligned = (next_pa + align - 1u) & ~(static_cast<uint64_t>(align) - 1u);
+      pa_out = aligned;
+      next_pa = aligned + bytes;
+      return true;
+    }
+    void release_all() override {
+      ++release_calls;
+      next_pa = 0x10010000u;
+    }
+  };
+  const qca::AlignPolicy existing_pol = qca::default_wlfw_align_for_board(0x105Bu, 0xE0F7u);
+  const qca::AlignPolicy e0e6_pol = qca::default_wlfw_align_for_board(0x17AAu, 0xE0E6u);
+  for (bool allow_retry : {true, false}) {
+    for (bool is_retry : {false, true}) {
+      AlignCapAlloc cap_existing;
+      const auto r_ex = qca::plan_wlfw_memory(big_req, cap_existing, existing_pol, qca::kDma32Limit,
+                                              allow_retry, is_retry);
+      assert(r_ex.status == qca::MemPlanStatus::Ready);
+      assert(r_ex.segments[0].address == 0x10010000u);
+      assert((r_ex.segments[1].address & 0xFFFFu) == 0u);
+
+      AlignCapAlloc cap_e0e6;
+      const auto r_new = qca::plan_wlfw_memory(big_req, cap_e0e6, e0e6_pol, qca::kDma32Limit,
+                                               allow_retry, is_retry);
+      if (allow_retry && !is_retry) {
+        assert(r_new.status == qca::MemPlanStatus::DelayedRetry);
+      } else {
+        assert(r_new.status == qca::MemPlanStatus::Failed);
+      }
+      assert(cap_e0e6.release_calls == 1);
+    }
+  }
+  {
+    /* E0E617AA succeeds on the <=512 KiB delayed-retry chunks under 64 KiB-only allocator. */
+    std::vector<WcnWlfwMemory> chunks(14u, {524288u, 1u, 0u});
+    AlignCapAlloc cap_chunks;
+    const auto r_ok =
+        qca::plan_wlfw_memory(chunks, cap_chunks, e0e6_pol, qca::kDma32Limit, true, true);
+    assert(r_ok.status == qca::MemPlanStatus::Ready && r_ok.segments.size() == 14u);
+  }
 
   /* 2. Fragmented host under AlignAuto: max contiguous run is 512 KiB -> DelayedRetry. */
   FakeContigAlloc frag;
