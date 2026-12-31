@@ -238,25 +238,63 @@ pub fn sanitize_incoming_relative_path(raw: &str) -> (Vec<String>, String) {
     };
     let leaf = sanitize_incoming_name(last);
 
-    let mut dirs = Vec::new();
-    let mut used_utf16 = 0usize;
-    for seg in parts {
-        if dirs.len() >= MAX_DIR_DEPTH {
-            break;
-        }
+    // Keep the original component for the suffix: the leaf sanitizer itself
+    // can truncate two long siblings to the same first 199 UTF-16 units.
+    const SUFFIX: usize = 17; // '~' and 16 hex digits
+    let mut dirs: Vec<(&str, String, usize)> = Vec::new();
+    let mut minimum = 0;
+    for &seg in &parts {
         let cleaned = sanitize_incoming_name_with_fallback(seg, "");
         if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
             continue;
         }
-        let seg_len = utf16_len(&cleaned) + 1;
-        if used_utf16 + seg_len > MAX_DIR_UTF16_LEN {
+        let len = utf16_len(&cleaned);
+        if dirs.len() == MAX_DIR_DEPTH || minimum + len.min(SUFFIX) + 1 > MAX_DIR_UTF16_LEN {
+            // Even aliases cannot all fit. Give the remaining path its own
+            // directory, never the ancestor used by a different transfer.
+            while dirs.len() == MAX_DIR_DEPTH || minimum + SUFFIX + 1 > MAX_DIR_UTF16_LEN {
+                let (_, _, n) = dirs.pop().unwrap();
+                minimum -= n.min(SUFFIX) + 1;
+            }
+            dirs.push(("", directory_suffix(&parts.join("/")), SUFFIX));
             break;
         }
-        used_utf16 += seg_len;
-        dirs.push(cleaned);
+        minimum += len.min(SUFFIX) + 1;
+        dirs.push((seg, cleaned, len));
     }
 
-    (dirs, leaf)
+    // Leave short components alone. For over-budget paths use a common
+    // ceiling so the first long component cannot consume a later one's slot.
+    let fits = |limit| {
+        dirs.iter().map(|&(_, _, n)| n.min(limit) + 1).sum::<usize>() <= MAX_DIR_UTF16_LEN
+    };
+    if !fits(MAX_DIR_UTF16_LEN) {
+        // Leave room for ordinary children of a shortened album so they
+        // normally share the same parent as files directly in the album.
+        let mut lo = SUFFIX;
+        let mut hi = MAX_DIR_UTF16_LEN * 2 / 3;
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if fits(mid) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        for (raw, name, len) in &mut dirs {
+            if *len > lo {
+                let prefix = fit_stem(name, lo - SUFFIX).trim_end_matches(is_trailing_pad);
+                *name = format!("{prefix}{}", directory_suffix(raw));
+            }
+        }
+    }
+    (dirs.into_iter().map(|(_, name, _)| name).collect(), leaf)
+}
+
+fn directory_suffix(raw: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(raw.nfc().collect::<String>().as_bytes());
+    format!("~{}", hex::encode(&digest[..8]))
 }
 
 /// The fallback must itself be a trusted leaf name.
@@ -427,6 +465,42 @@ mod relative_path_tests {
         let (dirs, leaf) = sanitize_incoming_relative_path(r"album\sub\.ehviewer");
         assert_eq!(dirs, vec!["album", "sub"]);
         assert_eq!(leaf, ".ehviewer");
+    }
+
+    #[test]
+    fn long_albums_keep_their_own_directories() {
+        let album = "长".repeat(170);
+        let path = |s: &str| sanitize_incoming_relative_path(s).0;
+        assert_eq!(path(&format!("download/{album}/a")), ["download", album.as_str()]);
+        let dirs = path(&format!("download/{album}长/00000001.webp"));
+        assert_eq!(dirs.len(), 2);
+        assert_eq!(dirs[0], "download");
+        assert!(dirs[1].starts_with('长'));
+        assert_eq!(dirs, path(&format!(r"download\{album}长\.ehviewer")));
+        assert_eq!(dirs, path(&format!("download/{album}长/sub/b"))[..2]);
+        assert!(dirs.iter().map(|s| utf16_len(s) + 1).sum::<usize>() <= 180);
+
+        let shared = "x".repeat(220);
+        assert_ne!(path(&format!("{shared}a/a")), path(&format!("{shared}b/a")));
+        let emoji = "👩‍💻".repeat(40);
+        let shortened = path(&format!("{emoji}/a"));
+        let (prefix, _) = shortened[0].split_once('~').unwrap();
+        assert!(prefix.graphemes(true).all(|g| g == "👩‍💻"));
+    }
+
+    #[test]
+    fn exhausted_budgets_never_flatten_distinct_tails() {
+        for parent in [
+            "a/".repeat(32),
+            format!("{}/", "x".repeat(179)),
+            "zzzzzzzzzzzzzzzzzzzz/".repeat(11),
+        ] {
+            let a = sanitize_incoming_relative_path(&format!("{parent}left/file")).0;
+            let b = sanitize_incoming_relative_path(&format!("{parent}right/file")).0;
+            assert_ne!(a, b);
+            assert!(!a.is_empty() && a.len() <= 32);
+            assert!(a.iter().map(|s| utf16_len(s) + 1).sum::<usize>() <= 180);
+        }
     }
 
     #[test]
